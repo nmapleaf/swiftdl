@@ -5,6 +5,20 @@ import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, when, esc, host, segBar } from "./util";
+import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, type MessageKey } from "./i18n";
+
+let currentLanguage = "en";
+export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
+// Translate in place: icons and listeners on the surrounding controls survive.
+function applyLanguage(language?: string | null) {
+  currentLanguage = normalizeLanguage(language);
+  document.documentElement.lang = currentLanguage;
+  document.querySelectorAll<HTMLElement>("[data-i18n]").forEach((el) => {
+    const key = el.dataset.i18n as MessageKey;
+    el.textContent = t(key, el.dataset.ratio ? { ratio: el.dataset.ratio } : {});
+  });
+  if (state.settings) render();
+}
 
 const appWindow = currentWindow();
 const target = (e: Event) => e.target as HTMLElement;
@@ -44,7 +58,7 @@ const eta = (it: Item) => (it.speed > 0 && it.size ? (it.size - it.downloaded) /
 const queuePos = (it: Item) => state.items.filter((i) => i.status === "queued").findIndex((i) => i.id === it.id) + 1;
 const isActive = (it: Item) => it.status === "downloading" || it.status === "queued";
 const ext = (name: string) => (/\.([a-z0-9]{1,5})$/i.exec(name || "") || [])[1]?.toUpperCase() || "";
-const STATUS: Record<Status, string> = { downloading: "Downloading", queued: "Queued", paused: "Paused", completed: "Completed", error: "Failed" };
+const STATUS: Record<Status, MessageKey> = { downloading: "status.downloading", queued: "status.queued", paused: "status.paused", completed: "status.completed", error: "status.error" };
 
 // ---------- state ----------
 const HISTORY = 120;
@@ -60,13 +74,14 @@ const state: State = {
   speedHist: new Map(), totalHist: [], typesOpen: true, integration: null,
 };
 const settings = (): Settings => state.settings as Settings;
-interface View { name: string; icon: string; test: (i: Item) => boolean }
+interface View { name: MessageKey; icon: string; test: (i: Item) => boolean }
 const VIEWS: Record<string, View> = {
-  all: { name: "All downloads", icon: "inbox", test: () => true },
-  active: { name: "In progress", icon: "arrowDown", test: (i) => i.status !== "completed" && i.status !== "error" },
-  completed: { name: "Completed", icon: "doneCircle", test: (i) => i.status === "completed" },
-  failed: { name: "Failed", icon: "alert", test: (i) => i.status === "error" },
+  all: { name: "nav.all", icon: "inbox", test: () => true },
+  active: { name: "nav.active", icon: "arrowDown", test: (i) => i.status !== "completed" && i.status !== "error" },
+  completed: { name: "nav.completed", icon: "doneCircle", test: (i) => i.status === "completed" },
+  failed: { name: "nav.failed", icon: "alert", test: (i) => i.status === "error" },
 };
+const categoryName = (name: string) => `category.${name}` in messages.en ? t(`category.${name}` as MessageKey) : name;
 const byId = (id: number | null) => state.items.find((i) => i.id === id);
 function visible() {
   const v = VIEWS[state.view];
@@ -74,8 +89,8 @@ function visible() {
   return state.items.filter((it) => (v ? v.test(it) : it.category === state.view) &&
     (!q || it.filename.toLowerCase().includes(q) || it.url.toLowerCase().includes(q)));
 }
-const GROUPS: [Status, string][] = [
-  ["downloading", "Downloading"], ["queued", "Queued"], ["paused", "Paused"], ["error", "Failed"], ["completed", "Completed"],
+const GROUPS: [Status, MessageKey][] = [
+  ["downloading", "status.downloading"], ["queued", "status.queued"], ["paused", "status.paused"], ["error", "status.error"], ["completed", "status.completed"],
 ];
 function grouped(list: Item[]) {
   return GROUPS.map(([s, title]) => {
@@ -145,13 +160,13 @@ function renderNav() {
   const live = state.items.some((i) => i.status === "downloading");
   const item = (view: string, label: string, ic: string, n: number, extra = "") =>
     `<button class="nav-item ${state.view === view ? "on" : ""}" data-view="${view}"><span class="ni-icon">${ic}</span><span class="ni-label">${label}</span>${extra}<span class="ni-count">${n || ""}</span></button>`;
-  let html = item("all", "All downloads", icon("inbox"), state.items.length) +
-    item("active", "In progress", icon("arrowDown"), count(VIEWS.active.test), live ? '<span class="ni-live"></span>' : "") +
-    item("completed", "Completed", icon("doneCircle"), count(VIEWS.completed.test));
+  let html = item("all", t("nav.all"), icon("inbox"), state.items.length) +
+    item("active", t("nav.active"), icon("arrowDown"), count(VIEWS.active.test), live ? '<span class="ni-live"></span>' : "") +
+    item("completed", t("nav.completed"), icon("doneCircle"), count(VIEWS.completed.test));
   const failed = count(VIEWS.failed.test);
-  if (failed || state.view === "failed") html += item("failed", "Failed", icon("alert"), failed);
-  html += `<button class="nav-sec ${state.typesOpen ? "" : "closed"}" data-toggle="types">Types ${icon("chevDown")}</button>`;
-  if (state.typesOpen) for (const name of Object.keys(CATS)) html += item(name, name, typeIcon(name), count((i) => i.category === name));
+  if (failed || state.view === "failed") html += item("failed", t("nav.failed"), icon("alert"), failed);
+  html += `<button class="nav-sec ${state.typesOpen ? "" : "closed"}" data-toggle="types">${t("nav.types")} ${icon("chevDown")}</button>`;
+  if (state.typesOpen) for (const name of Object.keys(CATS)) html += item(name, categoryName(name), typeIcon(name), count((i) => i.category === name));
   if ($("nav").innerHTML !== html) $("nav").innerHTML = html;
 
   const active = state.items.filter((i) => i.status === "downloading");
@@ -161,9 +176,12 @@ function renderNav() {
   $("net-speed").textContent = v;
   $("net-unit").textContent = `${u}/s`;
   const left = active.reduce((s, i) => s + Math.max(0, (i.size || 0) - i.downloaded), 0);
-  $("net-foot").textContent = active.length ? `${active.length} active${queued ? `, ${queued} queued` : ""} · ${bytes(left)} left` : queued ? `${queued} queued` : "Idle";
+  const queuedText = queued ? t("nav.queued", { count: queued }) : "";
+  $("net-foot").textContent = active.length
+    ? t("nav.remaining", { summary: t("nav.activeQueued", { active: active.length, queued: currentLanguage === "en" && queued ? `, ${queuedText}` : queued ? `，${queuedText}` : "" }), size: bytes(left) })
+    : queuedText || t("nav.idle");
   const lim = state.settings?.speedLimitKib || 0;
-  $("limit-btn").textContent = lim ? `≤ ${bytes(lim * 1024)}/s` : "No limit";
+  $("limit-btn").textContent = lim ? `≤ ${bytes(lim * 1024)}/s` : t("nav.noLimit");
   $("limit-btn").classList.toggle("on", !!lim);
   areaChart($("net-graph"), state.totalHist);
 }
@@ -172,7 +190,7 @@ function renderNav() {
 function renderHeader(list: Item[]) {
   const v = VIEWS[state.view];
   $("h-icon").innerHTML = v ? icon(v.icon) : typeIcon(state.view);
-  $("h-name").textContent = v ? v.name : state.view;
+  $("h-name").textContent = v ? t(v.name) : categoryName(state.view);
   $("h-count").textContent = list.length ? String(list.length) : "";
   $("btn-pause-all").hidden = !list.some(isActive);
   $("btn-resume-all").hidden = !list.some((i) => i.status === "paused" || i.status === "error");
@@ -194,11 +212,11 @@ function meta(it: Item) {
   const mini = (cls: string) => `<span class="mini ${cls}"><i style="width:${pct(it)}%"></i></span><span class="pct">${it.size ? p + "%" : ""}</span>`;
   switch (it.status) {
     case "downloading":
-      return `${mini("")}<span class="m-size">${bytes(it.downloaded)} / ${bytes(it.size)}</span><span class="m-speed">${it.speed > 0 ? speed(it.speed) : "Connecting…"}</span><span class="m-eta">${dur(eta(it))}</span>`;
-    case "queued": return `${mini("queued")}<span class="m-size">${it.size ? bytes(it.size) : "—"}</span><span class="m-speed" style="color:var(--muted);font-weight:500">Queued · #${queuePos(it)}</span><span class="m-eta"></span>`;
-    case "paused": return `${mini("paused")}<span class="m-size">${bytes(it.downloaded)} / ${bytes(it.size)}</span><span class="m-speed" style="color:var(--amber);font-weight:500">Paused</span><span class="m-eta"></span>`;
+      return `${mini("")}<span class="m-size">${bytes(it.downloaded)} / ${bytes(it.size)}</span><span class="m-speed">${it.speed > 0 ? speed(it.speed) : t("status.connecting")}</span><span class="m-eta">${dur(eta(it))}</span>`;
+    case "queued": return `${mini("queued")}<span class="m-size">${it.size ? bytes(it.size) : "—"}</span><span class="m-speed" style="color:var(--muted);font-weight:500">${t("status.queued")} · #${queuePos(it)}</span><span class="m-eta"></span>`;
+    case "paused": return `${mini("paused")}<span class="m-size">${bytes(it.downloaded)} / ${bytes(it.size)}</span><span class="m-speed" style="color:var(--amber);font-weight:500">${t("status.paused")}</span><span class="m-eta"></span>`;
     case "error": return `<span class="m-size">${bytes(it.size)}</span><span class="m-when">${when(it.addedAt)}</span>`;
-    default: return `<span class="cat"><i style="background:${cat(it).color}"></i>${esc(it.category)}</span><span class="m-size">${bytes(it.size)}</span><span class="m-when">${when(it.completedAt)}</span>`;
+    default: return `<span class="cat"><i style="background:${cat(it).color}"></i>${esc(categoryName(it.category))}</span><span class="m-size">${bytes(it.size)}</span><span class="m-when">${when(it.completedAt)}</span>`;
   }
 }
 function updateRow(el: RowEl, it: Item) {
@@ -215,7 +233,7 @@ function renderList() {
     let h = headEls.get(g.s);
     if (!h) { h = document.createElement("div"); h.className = "ghead"; headEls.set(g.s, h); }
     const right = g.s === "downloading" ? speed(g.items.reduce((s, i) => s + (i.speed || 0), 0)) : g.s === "completed" ? bytes(g.items.reduce((s, i) => s + (i.size || 0), 0)) : "";
-    const html = `${statusIcon({ status: g.s, size: 4, downloaded: 3 })}<span>${g.title}</span><span class="gc">${g.items.length}</span><span class="gr">${right}</span>${g.s === "completed" ? `<button type="button" class="gclear" data-clear title="Remove finished downloads from the list (the files stay)">Clear</button>` : ""}`;
+    const html = `${statusIcon({ status: g.s, size: 4, downloaded: 3 })}<span>${t(g.title)}</span><span class="gc">${g.items.length}</span><span class="gr">${right}</span>${g.s === "completed" ? `<button type="button" class="gclear" data-clear title="Remove finished downloads from the list (the files stay)">Clear</button>` : ""}`;
     if (h.innerHTML !== html) h.innerHTML = html;
     nodes.push(h);
     for (const it of g.items) {
@@ -232,8 +250,8 @@ function renderList() {
   $("empty").hidden = list.length > 0;
   if (!list.length) {
     const q = state.search.trim();
-    $("empty-title").textContent = q ? "No results" : state.items.length ? "Nothing here" : "No downloads yet";
-    $("empty-text").textContent = q ? `No downloads match “${q}”.` : state.items.length ? "Downloads in this view will show up here." : "Paste a link, drop one onto this window, or start a download in your browser.";
+    $("empty-title").textContent = t(q ? "empty.searchTitle" : state.items.length ? "empty.filteredTitle" : "empty.title");
+    $("empty-text").textContent = t(q ? "empty.searchText" : state.items.length ? "empty.filteredText" : "empty.text");
     $("empty-actions").hidden = !!q || state.items.length > 0;
   }
   return list;
@@ -259,7 +277,7 @@ function renderInspector() {
       <div class="ins-foot" id="ins-foot"></div>`;
   }
   const finishing = dl && !!it.size && it.downloaded >= it.size;
-  const meta = `<span class="st-${it.status}">${finishing ? "Finishing…" : STATUS[it.status]}</span><span class="trunc">from ${esc(host(it.url))}</span>`;
+  const meta = `<span class="st-${it.status}">${finishing ? t("status.finishing") : t(STATUS[it.status])}</span><span class="trunc">from ${esc(host(it.url))}</span>`;
   if ($("ins-chips").innerHTML !== meta) $("ins-chips").innerHTML = meta;
 
   $("ins-pct").textContent = it.size ? `${Math.floor(pct(it))}%` : "";
@@ -679,15 +697,15 @@ function paletteItems(q: string): PalLine[] {
     { icon: "pause", label: "Pause all downloads", run: () => pause(state.items.filter(isActive).map((i) => i.id)) },
     { icon: "play", label: "Resume all downloads", run: () => resume(state.items.filter((i) => i.status === "paused" || i.status === "error").map((i) => i.id)) },
     ...LIMITS.map((k): PalItem => ({ icon: "gauge", label: k ? `Limit speed to ${bytes(k * 1024)}/s` : "Remove speed limit", run: () => setLimit(k) })),
-    { icon: "settings", label: "Open settings", keys: ["Ctrl", ","], run: () => openSettings() },
+    { icon: "settings", label: t("command.openSettings"), keys: ["Ctrl", ","], run: () => openSettings() },
     { icon: "globe", label: "Set up browser extension", run: () => openExtensionGuide() },
   ].filter((a) => match(a.label));
   const views: PalItem[] = [
-    ...Object.entries(VIEWS).map(([k, v]): PalItem => ({ icon: v.icon, label: `Go to ${v.name}`, run: () => { state.view = k; render(); } })),
-    ...Object.keys(CATS).map((c): PalItem => ({ type: c, label: `Go to ${c}`, run: () => { state.view = c; render(); } })),
+    ...Object.entries(VIEWS).map(([k, v]): PalItem => ({ icon: v.icon, label: `Go to ${t(v.name)}`, run: () => { state.view = k; render(); } })),
+    ...Object.keys(CATS).map((c): PalItem => ({ type: c, label: `Go to ${categoryName(c)}`, run: () => { state.view = c; render(); } })),
   ].filter((a) => match(a.label));
   const dls = state.items.filter((i) => q && (i.filename.toLowerCase().includes(q) || i.url.toLowerCase().includes(q))).slice(0, 8)
-    .map((i): PalItem => ({ status: i, label: i.filename, sub: STATUS[i.status], run: () => { state.view = "all"; select(i.id); } }));
+    .map((i): PalItem => ({ status: i, label: i.filename, sub: t(STATUS[i.status]), run: () => { state.view = "all"; select(i.id); } }));
   if (dls.length) out.push({ title: "Downloads" }, ...dls);
   if (actions.length) out.push({ title: "Actions" }, ...actions);
   if (views.length && q) out.push({ title: "Navigation" }, ...views);
@@ -983,7 +1001,15 @@ function renderScale() { $("set-scale").querySelectorAll<HTMLElement>("[data-v]"
 $("set-scale").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setScale = Number(b.dataset.v); renderScale(); applyScale(setScale); } });
 function renderDebridProvider() { $("set-debrid-provider").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setDebridProvider)); }
 $("set-debrid-provider").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setDebridProvider = b.dataset.v!; renderDebridProvider(); } });
-let setDir = "", setLimitKib = 0, setThemeChoice = "system", setSeed = "stop", setWhenDone = "nothing", setStartAt = 0;
+let setDir = "", setLimitKib = 0, setThemeChoice = "system", setLanguage = "en", setSeed = "stop", setWhenDone = "nothing", setStartAt = 0;
+function renderLanguage() { $("set-language").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setLanguage)); }
+$("set-language").addEventListener("click", (e) => {
+  const b = target(e).closest<HTMLElement>("[data-v]");
+  if (!b) return;
+  setLanguage = normalizeLanguage(b.dataset.v);
+  renderLanguage();
+  applyLanguage(setLanguage);
+});
 function renderWhenDone() {
   $("set-whendone").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setWhenDone));
 }
@@ -1017,11 +1043,14 @@ $("set-theme").addEventListener("click", (e) => {
   renderThemeChoice();
   window.setTheme(setThemeChoice);
 });
-const restoreTheme = () => { window.setTheme(settings().theme); applyScale(settings().uiScale); };
+const restoreTheme = () => { window.setTheme(settings().theme); applyScale(settings().uiScale); applyLanguage(settings().language); };
 $("dlg-settings").addEventListener("cancel", restoreTheme); // Escape
 $("dlg-settings").addEventListener("close", () => { restoreTheme(); applyScale(state.settings?.uiScale); });
 function openSettings(tab = "general") {
   const s = settings();
+  setLanguage = normalizeLanguage(s.language);
+  renderLanguage();
+  applyLanguage(setLanguage);
   setThemeChoice = s.theme || "system";
   renderThemeChoice();
   setSeed = s.seedUntil || "stop";
@@ -1114,12 +1143,13 @@ $("form-settings").addEventListener("submit", async (e) => {
     closeToTray: $("set-tray").checked,
     onboardingDismissed: settings().onboardingDismissed,
     theme: setThemeChoice,
+    language: setLanguage,
     seedUntil: setSeed,
     whenDone: setWhenDone,
     startAt: setStartAt,
   });
   $("dlg-settings").close();
-  toast("Settings saved", "ok");
+  toast(t("settings.saved"), "ok");
 });
 
 // ---------- data ----------
@@ -1174,6 +1204,7 @@ async function boot() {
   hydrate();
   const s = await invoke("get_state");
   state.settings = s.settings;
+  applyLanguage(s.settings.language);
   window.setTheme(s.settings.theme);
   applyScale(s.settings.uiScale);
   state.pending = s.pending;
@@ -1191,7 +1222,21 @@ async function boot() {
   setInterval(checkUpdate, 12 * 60 * 60 * 1000);
   await listen("downloads", (e) => ingest(e.payload));
   // A one-time setting finished (when-done fired, or the queue's start time came).
-  await listen("settings", (e) => { state.settings = e.payload; if ($("dlg-settings").open) openSettings(); });
+  await listen("settings", (e) => {
+    const previous = state.settings;
+    const open = $("dlg-settings").open;
+    const language = draftLanguage(e.payload, setLanguage, open);
+    if (previous) {
+      setWhenDone = unchangedDraft(previous.whenDone, setWhenDone, e.payload.whenDone, open);
+      setStartAt = unchangedDraft(previous.startAt, setStartAt, e.payload.startAt, open);
+      if (open) { renderWhenDone(); renderStartAt(); }
+    }
+    state.settings = e.payload;
+    // Never rebuild an open form here: queue events must not discard any draft.
+    applyLanguage(language);
+    setLanguage = language;
+    renderLanguage();
+  });
   await listen("incoming", () => invoke("get_state").then((s) => { state.pending.push(...s.pending); nextPending(); }));
   setInterval(() => {
     if (!state.items.some((i) => i.status === "downloading")) {

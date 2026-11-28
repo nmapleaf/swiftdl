@@ -50,6 +50,8 @@ export interface Settings {
   showProgressWindow: boolean;
   closeToTray: boolean;
   theme: "system" | "light" | "dark" | string;
+  /** UI language; "en" is the default for legacy configurations. */
+  language: "en" | "zh-CN" | string;
   seedUntil: "stop" | "1" | "2" | "forever" | string;
   /** Once all downloads finish: "nothing", "close", "sleep" or "shutdown". */
   whenDone: string;

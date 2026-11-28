@@ -5,6 +5,9 @@ node_modules/
 /.claude/
 node_modules/
 dist/
+dist-test/
+backups/
+/PLAN.md
 
 # Package-manager files made by packaging/make-manifests.py
 packaging/out/

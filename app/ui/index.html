@@ -17,12 +17,12 @@
       <nav class="nav" id="nav"></nav>
       <div class="side-bottom">
         <div class="net" id="net">
-          <div class="net-head"><span>Network</span><button class="limit" id="limit-btn" title="Speed limit"></button></div>
+          <div class="net-head"><span data-i18n="nav.network">Network</span><button class="limit" id="limit-btn" title="Speed limit"></button></div>
           <div class="net-speed"><b id="net-speed">0</b><span id="net-unit">B/s</span></div>
           <canvas id="net-graph"></canvas>
           <div class="net-foot" id="net-foot">Idle</div>
         </div>
-        <button class="nav-item" id="btn-settings"><span class="ni-icon"><i data-icon="settings"></i></span><span class="ni-label">Settings</span></button>
+        <button class="nav-item" id="btn-settings"><span class="ni-icon"><i data-icon="settings"></i></span><span class="ni-label" data-i18n="nav.settings">Settings</span></button>
       </div>
     </aside>
 
@@ -31,9 +31,9 @@
       <header class="header" data-tauri-drag-region>
         <div class="h-title" data-tauri-drag-region><span class="h-icon" id="h-icon"></span><span id="h-name">All downloads</span><span class="h-count" id="h-count"></span></div>
         <div class="h-actions">
-          <button class="ghost-btn" id="btn-pause-all"><i data-icon="pause"></i>Pause all</button>
-          <button class="ghost-btn" id="btn-resume-all"><i data-icon="play"></i>Resume all</button>
-          <button class="search-btn" id="btn-search"><i data-icon="search"></i><span>Search</span><kbd>Ctrl K</kbd></button>
+          <button class="ghost-btn" id="btn-pause-all"><i data-icon="pause"></i><span data-i18n="action.pauseAll">Pause all</span></button>
+          <button class="ghost-btn" id="btn-resume-all"><i data-icon="play"></i><span data-i18n="action.resumeAll">Resume all</span></button>
+          <button class="search-btn" id="btn-search"><i data-icon="search"></i><span data-i18n="action.search">Search</span><kbd>Ctrl K</kbd></button>
           <span class="win-ctrls" id="win-ctrls">
             <button id="w-min" title="Minimize"><svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg></button>
             <button id="w-max" title="Maximize"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.2" /></svg></button>
@@ -51,8 +51,8 @@
             <h2 id="empty-title">No downloads yet</h2>
             <p id="empty-text">Paste a link, drop one onto this window, or start a download in your browser.</p>
             <div class="empty-actions" id="empty-actions">
-              <button class="btn primary" id="empty-add"><i data-icon="plus"></i>New download <kbd>Ctrl N</kbd></button>
-              <button class="btn" id="empty-ext"><i data-icon="globe"></i>Get the browser extension</button>
+              <button class="btn primary" id="empty-add"><i data-icon="plus"></i><span data-i18n="action.newDownload">New download</span> <kbd>Ctrl N</kbd></button>
+              <button class="btn" id="empty-ext"><i data-icon="globe"></i><span data-i18n="empty.extension">Get the browser extension</span></button>
             </div>
           </div>
         </div>
@@ -139,41 +139,43 @@
   <dialog id="dlg-settings" class="modal settings">
     <form method="dialog" id="form-settings">
       <nav class="set-nav" id="set-nav">
-        <div class="set-nav-title">Settings</div>
-        <button type="button" data-tab="general" class="on"><i data-icon="sliders"></i>General</button>
-        <button type="button" data-tab="speed"><i data-icon="gauge"></i>Speed</button>
-        <button type="button" data-tab="browser"><i data-icon="globe"></i>Browser</button>
-        <button type="button" data-tab="about"><i data-icon="info"></i>About</button>
+        <div class="set-nav-title" data-i18n="settings.title">Settings</div>
+        <button type="button" data-tab="general" class="on"><i data-icon="sliders"></i><span data-i18n="settings.general">General</span></button>
+        <button type="button" data-tab="speed"><i data-icon="gauge"></i><span data-i18n="settings.speed">Speed</span></button>
+        <button type="button" data-tab="browser"><i data-icon="globe"></i><span data-i18n="settings.browser">Browser</span></button>
+        <button type="button" data-tab="about"><i data-icon="info"></i><span data-i18n="settings.about">About</span></button>
       </nav>
       <div class="set-main">
         <section data-panel="general">
-          <h2>General</h2>
+          <h2 data-i18n="settings.general">General</h2>
           <div class="set-group">
-            <div class="set-row"><div class="sr-text"><b>Theme</b><span>System follows your computer's light or dark setting</span></div>
-              <div class="seg theme-seg" id="set-theme"><button type="button" data-v="system">System</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></div></div>
-            <div class="set-row col"><div class="sr-text"><b>Interface size</b><span>Makes everything in the main window larger or smaller</span></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.language">Languages</b><span data-i18n="settings.languageHint">Choose the language for the interface. Changes preview immediately; Save keeps them.</span></div>
+              <div class="seg" id="set-language"><button type="button" data-v="en">English</button><button type="button" data-v="zh-CN">简体中文</button></div></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.theme">Theme</b><span data-i18n="settings.themeHint">System follows your computer's light or dark setting</span></div>
+              <div class="seg theme-seg" id="set-theme"><button type="button" data-v="system" data-i18n="settings.theme.system">System</button><button type="button" data-v="light" data-i18n="settings.theme.light">Light</button><button type="button" data-v="dark" data-i18n="settings.theme.dark">Dark</button></div></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.interfaceSize">Interface size</b><span data-i18n="settings.interfaceSizeHint">Makes everything in the main window larger or smaller</span></div>
               <div class="seg" id="set-scale"><button type="button" data-v="90">90%</button><button type="button" data-v="100">100%</button><button type="button" data-v="110">110%</button><button type="button" data-v="125">125%</button><button type="button" data-v="150">150%</button></div></div>
           </div>
           <div class="set-group">
-            <div class="set-row"><div class="sr-text"><b>Download folder</b><span id="set-dir"></span></div><button type="button" class="btn sm" id="set-browse">Change…</button></div>
-            <label class="set-row"><div class="sr-text"><b>Sort by file type</b><span>Save videos, music, programs and archives into their own folders</span></div><span class="switch"><input type="checkbox" id="set-sort"><i></i></span></label>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.downloadFolder">Download folder</b><span id="set-dir"></span></div><button type="button" class="btn sm" id="set-browse" data-i18n="action.change">Change…</button></div>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.sortByType">Sort by file type</b><span data-i18n="settings.sortByTypeHint">Save videos, music, programs and archives into their own folders</span></div><span class="switch"><input type="checkbox" id="set-sort"><i></i></span></label>
           </div>
           <div class="set-group">
-            <label class="set-row"><div class="sr-text"><b>Confirm browser downloads</b><span>Show New download before a download from the browser starts</span></div><span class="switch"><input type="checkbox" id="set-ask"><i></i></span></label>
-            <div class="set-row col"><div class="sr-text"><b>Video links</b><span>What to do when you download a video. Skip the window to start right away.</span></div>
-              <div class="seg" id="set-videodef"><button type="button" data-v="ask">Ask each time</button><button type="button" data-v="high">Up to 1080p</button><button type="button" data-v="best">Best available</button><button type="button" data-v="audio">Audio only</button></div></div>
-            <label class="set-row"><div class="sr-text"><b>Notifications</b><span>Notify me when a download finishes</span></div><span class="switch"><input type="checkbox" id="set-notify"><i></i></span></label>
-            <label class="set-row"><div class="sr-text"><b>Start with the computer</b><span>Open quietly in the tray at sign-in, so the browser extension always has SwiftDL to send downloads to</span></div><span class="switch"><input type="checkbox" id="set-startup"><i></i></span></label>
-            <label class="set-row"><div class="sr-text"><b>Watch the clipboard</b><span>When you switch to SwiftDL after copying a download link, offer to download it</span></div><span class="switch"><input type="checkbox" id="set-clip"><i></i></span></label>
-            <label class="set-row"><div class="sr-text"><b>Unpack archives</b><span>When a .zip, .tar.gz or .7z finishes, unpack it into a folder beside it</span></div><span class="switch"><input type="checkbox" id="set-extract"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.confirmBrowser">Confirm browser downloads</b><span data-i18n="settings.confirmBrowserHint">Show New download before a download from the browser starts</span></div><span class="switch"><input type="checkbox" id="set-ask"><i></i></span></label>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.videoLinks">Video links</b><span data-i18n="settings.videoLinksHint">What to do when you download a video. Skip the window to start right away.</span></div>
+              <div class="seg" id="set-videodef"><button type="button" data-v="ask" data-i18n="settings.video.ask">Ask each time</button><button type="button" data-v="high" data-i18n="settings.video.high">Up to 1080p</button><button type="button" data-v="best" data-i18n="settings.video.best">Best available</button><button type="button" data-v="audio" data-i18n="settings.video.audio">Audio only</button></div></div>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.notifications">Notifications</b><span data-i18n="settings.notificationsHint">Notify me when a download finishes</span></div><span class="switch"><input type="checkbox" id="set-notify"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.startup">Start with the computer</b><span data-i18n="settings.startupHint">Open quietly in the tray at sign-in, so the browser extension always has SwiftDL to send downloads to</span></div><span class="switch"><input type="checkbox" id="set-startup"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.clipboard">Watch the clipboard</b><span data-i18n="settings.clipboardHint">When you switch to SwiftDL after copying a download link, offer to download it</span></div><span class="switch"><input type="checkbox" id="set-clip"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.extract">Unpack archives</b><span data-i18n="settings.extractHint">When a .zip, .tar.gz or .7z finishes, unpack it into a folder beside it</span></div><span class="switch"><input type="checkbox" id="set-extract"><i></i></span></label>
           </div>
           <div class="set-group">
-            <div class="set-row col"><div class="sr-text"><b>After a torrent finishes</b><span>Sharing it back helps others download it. The download is ready either way.</span></div>
-              <div class="seg" id="set-seed"><button type="button" data-v="stop">Stop sharing</button><button type="button" data-v="1">Until ratio 1</button><button type="button" data-v="2">Until ratio 2</button><button type="button" data-v="forever">Keep sharing</button></div></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.torrentFinished">After a torrent finishes</b><span data-i18n="settings.torrentFinishedHint">Sharing it back helps others download it. The download is ready either way.</span></div>
+              <div class="seg" id="set-seed"><button type="button" data-v="stop" data-i18n="settings.seed.stop">Stop sharing</button><button type="button" data-v="1" data-i18n="settings.seed.ratio" data-ratio="1">Until ratio 1</button><button type="button" data-v="2" data-i18n="settings.seed.ratio" data-ratio="2">Until ratio 2</button><button type="button" data-v="forever" data-i18n="settings.seed.forever">Keep sharing</button></div></div>
           </div>
           <div class="set-group">
-            <label class="set-row"><div class="sr-text"><b>Show a window for each download</b><span>Progress, connections and a "Download complete" summary</span></div><span class="switch"><input type="checkbox" id="set-progress-win"><i></i></span></label>
-            <label class="set-row"><div class="sr-text"><b>Keep running in the tray</b><span>Closing the window keeps downloads and browser integration going</span></div><span class="switch"><input type="checkbox" id="set-tray"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.progressWindow">Show a window for each download</b><span data-i18n="settings.progressWindowHint">Progress, connections and a download complete summary</span></div><span class="switch"><input type="checkbox" id="set-progress-win"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.tray">Keep running in the tray</b><span data-i18n="settings.trayHint">Closing the window keeps downloads and browser integration going</span></div><span class="switch"><input type="checkbox" id="set-tray"><i></i></span></label>
           </div>
         </section>
         <section data-panel="speed" hidden>
@@ -227,8 +229,8 @@
           </div>
         </section>
         <div class="set-foot">
-          <button type="button" class="btn" id="set-cancel">Cancel</button>
-          <button type="submit" class="btn primary">Save</button>
+          <button type="button" class="btn" id="set-cancel" data-i18n="action.cancel">Cancel</button>
+          <button type="submit" class="btn primary" data-i18n="action.save">Save</button>
         </div>
       </div>
     </form>

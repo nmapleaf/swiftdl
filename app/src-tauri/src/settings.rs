@@ -27,6 +27,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// "system", "light" or "dark".
     pub theme: String,
+    /// Interface language: "en" or "zh-CN". Missing legacy values default to English.
+    pub language: String,
     /// After a torrent finishes: "stop", a share ratio such as "1" or "2",
     /// or "forever".
     pub seed_until: String,
@@ -81,6 +83,7 @@ impl Default for Settings {
             show_progress_window: true,
             close_to_tray: true,
             theme: "system".into(),
+            language: "en".into(),
             seed_until: "stop".into(),
             when_done: "nothing".into(),
             start_at: 0,
@@ -98,5 +101,24 @@ impl Default for Settings {
             debrid_provider: "realdebrid".into(),
             debrid_token: String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn language_defaults_to_english_and_survives_a_round_trip() {
+        let settings: Settings = serde_json::from_str("{}").expect("legacy settings still load");
+        assert_eq!(settings.language, "en");
+
+        let chinese: Settings =
+            serde_json::from_str(r#"{"language":"zh-CN"}"#).expect("Chinese setting loads");
+        assert_eq!(chinese.language, "zh-CN");
+        let json = serde_json::to_string(&chinese).expect("settings serialize");
+        assert!(json.contains(r#""language":"zh-CN""#));
+        let restored: Settings = serde_json::from_str(&json).expect("saved language loads");
+        assert_eq!(restored.language, "zh-CN");
     }
 }
