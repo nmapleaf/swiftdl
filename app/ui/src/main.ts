@@ -774,6 +774,7 @@ function paletteItems(q: string): PalLine[] {
   return out;
 }
 function renderPalette() {
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.n : undefined;
   const q = $("pal-q").value;
   pal.items = paletteItems(q);
   const sel = selectable();
@@ -786,6 +787,7 @@ function renderPalette() {
     return `<button class="pal-item ${n === pal.sel ? "on" : ""}" data-n="${n}"><span class="pi-ic">${ic}</span><span class="pi-label">${esc(i.label)}${i.sub ? `<span class="pi-sub">${i.sub}</span>` : ""}</span>${i.keys ? `<span class="pi-right">${i.keys.map((k) => `<kbd>${k}</kbd>`).join("")}</span>` : ""}</button>`;
   }).join("") : `<div class="pal-empty">${esc(t("palette.noResults", { query: q }))}</div>`;
   $("pal-list").querySelector(".pal-item.on")?.scrollIntoView({ block: "nearest" });
+  if (focused !== undefined) $("pal-list").querySelector<HTMLButtonElement>(`button[data-n="${focused}"]`)?.focus();
 }
 function openPalette() {
   pal.sel = 0;
