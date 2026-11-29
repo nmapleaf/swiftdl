@@ -33,18 +33,22 @@ jobs:
     outputs:
       id: ${{ steps.release.outputs.id }}
       draft: true
-      commit: ${{ steps.resolve.outputs.commit }}
+      commit: ${{ steps.release-tag.outputs.commit }}
     steps:
-      - name: Resolve the tag to an immutable commit
-        id: resolve
+      - name: Resolve the release tag to its commit
+        id: release-tag
         run: |
           set -euo pipefail
-          commit=$(git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" | cut -f1)
+          mapfile -t refs < <(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | cut -f1)
+          commit="${refs[1]:-${refs[0]}}"
           test -n "$commit"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.resolve.outputs.commit }}
+          ref: ${{ steps.release-tag.outputs.commit }}
       - name: Validate the tag and prepare release notes
         run: |
           set -euo pipefail
@@ -171,6 +175,24 @@ jobs:
         working-directory: app
         run: npm ci && npm run build
 
+      - name: Verify the tag still identifies this build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
+
       - name: Confirm the release tag and draft status
         if: matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-22.04'
         shell: bash
@@ -215,6 +237,23 @@ jobs:
           unzip -tq swiftdl-firefox.xpi
           diff -u <(cd "$firefox" && find . -type f ! -name manifest.json -exec sha256sum {} + | sort -k2) \
             <(cd extension && find . -type f ! -name manifest.json -exec sha256sum {} + | sort -k2)
+      - name: Verify the tag still identifies this build before extension upload
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
       - name: Upload the extension archives
         if: matrix.platform == 'ubuntu-22.04'
         env:
@@ -270,6 +309,24 @@ jobs:
       # Apps already installed pick their Windows installer as the first file ending
       # in "-setup.exe", so the ARM64 one must not end that way: an x64 PC given it
       # sees "This app can't run on your PC".
+      - name: Verify the tag still identifies this build before Windows upload
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
       - name: Upload the Windows installers
         if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
         shell: bash
