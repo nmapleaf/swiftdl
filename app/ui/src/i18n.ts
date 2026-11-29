@@ -855,11 +855,6 @@ export const messages: Record<Language, Catalog> = { en, "zh-CN": zhCN };
 export function pluralKey<K extends MessageKey & `${string}Plural`>(key: K extends `${infer Base}Plural` ? Base : never, count: number): MessageKey {
   return count === 1 ? key : `${key}Plural`;
 }
-/** Ignore async replies after a newer request or a cancelled dialog. */
-export function isCurrentRequest(seq: number, current: number): boolean {
-  return seq === current;
-}
-
 export function translate(language: string | null | undefined, key: MessageKey, values: Record<string, string | number> = {}): string {
   const locale = normalizeLanguage(language);
   const message = messages[locale][key] ?? en[key];

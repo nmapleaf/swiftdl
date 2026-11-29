@@ -5,7 +5,8 @@ import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar } from "./util";
-import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, isCurrentRequest, type MessageKey } from "./i18n";
+import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
+import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
@@ -933,25 +934,27 @@ function renderPlaylistState() {
   $("pl-state").textContent = pl.loading ? t("playlist.loading") : pl.error ? t("playlist.error", { error: pl.error }) : t("playlist.count", { count: pl.items.length });
 }
 async function openPlaylist(url: string) {
-  const seq = ++pl.seq;
-  pl.items = []; pl.picked.clear(); pl.mode = "high"; pl.loading = true; pl.error = "";
+  const seq = beginPlaylistRequest(pl);
+  pl.items = []; pl.picked.clear(); pl.mode = "high";
   $("pl-title").textContent = "";
   renderPlaylistState(); renderPlaylist();
   $("dlg-playlist").showModal();
   try {
-    const info = await invoke("probe_playlist", { url });
-    if (!isCurrentRequest(seq, pl.seq)) return;
-    pl.loading = false; pl.error = "";
+    const info = await invoke("probe_playlist", { url }).then(
+      (value) => finishPlaylistRequest(pl, seq, { status: "fulfilled", value }),
+      (reason) => finishPlaylistRequest(pl, seq, { status: "rejected", reason }),
+    );
+    if (!info) { renderPlaylistState(); return; }
     pl.items = info.entries; pl.picked = new Set(info.entries.map((e) => e.url));
     $("pl-title").textContent = info.title;
     renderPlaylistState(); renderPlaylist();
   } catch (e) {
-    if (!isCurrentRequest(seq, pl.seq)) return;
-    pl.loading = false; pl.error = String(e); renderPlaylistState();
+    finishPlaylistRequest(pl, seq, { status: "rejected", reason: e });
+    renderPlaylistState();
   }
 }
 $("pl-x").onclick = () => $("dlg-playlist").close();
-$("dlg-playlist").addEventListener("close", () => { pl.seq++; pl.loading = false; });
+$("dlg-playlist").addEventListener("close", () => { cancelPlaylistRequest(pl); });
 $("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
 $("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {
