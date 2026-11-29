@@ -54,7 +54,9 @@ function renderDynamicChrome() {
     if (focused !== undefined) $("menu").querySelector<HTMLButtonElement>(`button[data-i="${focused}"]:not(:disabled)`)?.focus();
   }
   if ($("dlg-palette").open) {
-    const previous = selectable()[pal.sel]?.id;
+    const focused = document.activeElement instanceof HTMLElement && $("pal-list").contains(document.activeElement)
+      ? document.activeElement.dataset.command : undefined;
+    const previous = focused || selectable()[pal.sel]?.id;
     renderPalette();
     pal.sel = previous ? selectable().findIndex((item) => item.id === previous) : -1;
     renderPalette();
