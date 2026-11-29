@@ -817,7 +817,7 @@ $("pal-q").addEventListener("input", () => { pal.sel = 0; renderPalette(); });
 $("pal-q").addEventListener("keydown", (e) => {
   const count = selectable().length;
   if (e.key === "ArrowDown") { e.preventDefault(); pal.sel = (pal.sel + 1) % Math.max(1, count); renderPalette(); }
-  else if (e.key === "ArrowUp") { e.preventDefault(); pal.sel = (pal.sel - 1 + count) % Math.max(1, count); renderPalette(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); pal.sel = pal.sel < 0 ? count - 1 : (pal.sel - 1 + count) % Math.max(1, count); renderPalette(); }
   else if (e.key === "Enter") { e.preventDefault(); runPalette(pal.sel); }
 });
 $("pal-list").addEventListener("mousemove", (e) => {
