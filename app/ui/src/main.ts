@@ -920,7 +920,14 @@ const pl = { items: [] as PlEntry[], picked: new Set<string>(), mode: "high", lo
 const length = (s: number | null) => (s ? (s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}` : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`) : "");
 function renderPlaylistRows() {
   $("pl-list").innerHTML = pl.items.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${pl.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.title)}">${esc(f.title)}</span><span class="gh">${length(f.duration)}</span></label>`).join("");
-  $("pl-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => { input.checked ? pl.picked.add(input.dataset.u!) : pl.picked.delete(input.dataset.u!); renderPlaylistControls(); }; });
+  $("pl-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => {
+    input.checked ? pl.picked.add(input.dataset.u!) : pl.picked.delete(input.dataset.u!);
+    // Keep duplicate URL entries in sync without rebuilding the focused row.
+    $("pl-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((other) => {
+      if (other.dataset.u === input.dataset.u) other.checked = input.checked;
+    });
+    renderPlaylistControls();
+  }; });
 }
 function renderPlaylistControls() {
   $("pl-chips").querySelectorAll<HTMLElement>("[data-m]").forEach((c) => c.classList.toggle("on", c.dataset.m === pl.mode));
