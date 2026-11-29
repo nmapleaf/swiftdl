@@ -778,7 +778,7 @@ function renderPalette() {
   const q = $("pal-q").value;
   pal.items = paletteItems(q);
   const sel = selectable();
-  pal.sel = Math.min(pal.sel, Math.max(0, sel.length - 1));
+  pal.sel = Math.max(-1, Math.min(pal.sel, sel.length - 1));
   let n = -1;
   $("pal-list").innerHTML = sel.length ? pal.items.map((i) => {
     if ("title" in i) return `<div class="pal-sec">${i.title}</div>`;
@@ -793,7 +793,11 @@ function renderPalette() {
       pal.sel = selectable().indexOf(command);
       $("pal-list").querySelectorAll(".pal-item").forEach((item) => item.classList.toggle("on", (item as HTMLElement).dataset.command === command.id));
       $("pal-list").querySelector<HTMLButtonElement>(`[data-command="${command.id}"]`)?.focus();
-    } else $("pal-q").focus();
+    } else {
+      pal.sel = -1;
+      $("pal-list").querySelectorAll(".pal-item").forEach((item) => item.classList.remove("on"));
+      $("pal-q").focus();
+    }
   }
 }
 function openPalette() {
