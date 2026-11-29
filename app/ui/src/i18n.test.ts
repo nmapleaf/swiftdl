@@ -76,6 +76,36 @@ test("download confirmation, media, torrent and progress messages retain dynamic
   }
 });
 
+test("main-window dialogs, menus and toasts have matching bilingual messages", () => {
+  const keys = [
+    "drop.title", "composer.idle", "composer.invalidUrl", "composer.metalinkAdded",
+    "playlist.title", "playlist.high", "composer.findFiles", "grab.files",
+    "inspector.progress", "inspector.receivedOf", "delete.cancelText", "delete.manyLiveText",
+    "menu.selected", "palette.noResults", "onboard.title", "update.available",
+    "toast.downloading", "toast.removedMany", "action.downloadBrowser",
+    "common.open", "common.yes", "common.noResume", "action.clearFinishedHint",
+    "action.copyPath", "action.copyLink", "action.showFolder", "action.retry", "action.more",
+    "action.dismiss", "action.custom", "action.pause", "action.resume", "action.removeCount",
+    "composer.unknownSize", "composer.reachLink", "playlist.loading", "playlist.count",
+    "grab.allFiles", "grab.loading", "grab.none", "inspector.sha256", "inspector.from",
+    "delete.confirmMany", "palette.pauseAll", "palette.resumeAll", "palette.limit",
+    "palette.noLimit", "palette.browser", "onboard.addTo", "onboard.description",
+    "update.notes", "update.download", "toast.copyNewLink", "toast.pasteNoLinks", "toast.noClipboardLink",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.equal(translate("en", "playlist.downloadCount", { count: 2 }), "Download 2 videos");
+  assert.equal(translate("zh-CN", "playlist.downloadCount", { count: 2 }), "下载 2 个视频");
+  assert.equal(translate("en", "delete.manyTitle", { count: 2 }), "Remove 2 downloads?");
+  assert.equal(translate("zh-CN", "delete.manyTitle", { count: 2 }), "移除 2 个下载？");
+  assert.equal(translate("en", "toast.downloading", { name: "file <1>.zip" }), "Downloading file <1>.zip");
+  assert.equal(translate("zh-CN", "toast.downloading", { name: "文件.zip" }), "正在下载 文件.zip");
+  assert.equal(translate("zh-CN", "palette.goTo", { view: "音乐" }), "前往音乐");
+});
+
 test("catalog placeholders are identical in English and Chinese", () => {
   const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
   for (const key of Object.keys(messages.en) as MessageKey[]) {

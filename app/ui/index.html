@@ -11,13 +11,13 @@
     <aside class="sidebar">
       <div class="side-top" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region><img src="logo.svg" alt="" width="20" height="20"><span>SwiftDL</span></div>
-        <button class="sq-btn" id="btn-palette" title="Search and commands (Ctrl K)"><i data-icon="search"></i></button>
-        <button class="sq-btn bordered" id="btn-add" title="New download (Ctrl N)"><i data-icon="compose"></i></button>
+        <button class="sq-btn" id="btn-palette" data-i18n-title="toolbar.searchCommands" title="Search and commands (Ctrl K)"><i data-icon="search"></i></button>
+        <button class="sq-btn bordered" id="btn-add" data-i18n-title="toolbar.newDownload" title="New download (Ctrl N)"><i data-icon="compose"></i></button>
       </div>
       <nav class="nav" id="nav"></nav>
       <div class="side-bottom">
         <div class="net" id="net">
-          <div class="net-head"><span data-i18n="nav.network">Network</span><button class="limit" id="limit-btn" title="Speed limit"></button></div>
+          <div class="net-head"><span data-i18n="nav.network">Network</span><button class="limit" id="limit-btn" data-i18n-title="settings.speedLimit" title="Speed limit"></button></div>
           <div class="net-speed"><b id="net-speed">0</b><span id="net-unit">B/s</span></div>
           <canvas id="net-graph"></canvas>
           <div class="net-foot" id="net-foot">Idle</div>
@@ -35,9 +35,9 @@
           <button class="ghost-btn" id="btn-resume-all"><i data-icon="play"></i><span data-i18n="action.resumeAll">Resume all</span></button>
           <button class="search-btn" id="btn-search"><i data-icon="search"></i><span data-i18n="action.search">Search</span><kbd>Ctrl K</kbd></button>
           <span class="win-ctrls" id="win-ctrls">
-            <button id="w-min" title="Minimize"><svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg></button>
-            <button id="w-max" title="Maximize"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.2" /></svg></button>
-            <button id="w-close" class="close" title="Close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2 2 8" /></svg></button>
+            <button id="w-min" data-i18n-title="window.minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg></button>
+            <button id="w-max" data-i18n-title="window.maximize" title="Maximize"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.2" /></svg></button>
+            <button id="w-close" class="close" data-i18n-title="window.close" title="Close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2 2 8" /></svg></button>
           </span>
         </div>
       </header>
@@ -62,39 +62,39 @@
   </div>
 
   <div class="toasts" id="toasts"></div>
-  <div class="drop" id="drop" hidden><div class="drop-card"><i data-icon="download"></i><b>Drop to download</b><span>SwiftDL will fetch the file's details first</span></div></div>
+  <div class="drop" id="drop" hidden><div class="drop-card"><i data-icon="download"></i><b data-i18n="drop.title">Drop to download</b><span data-i18n="drop.hint">SwiftDL will fetch the file's details first</span></div></div>
 
   <!-- Command palette -->
   <dialog id="dlg-palette" class="modal palette">
-    <div class="pal-input"><i data-icon="search"></i><input id="pal-q" placeholder="Search downloads or type a command…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+    <div class="pal-input"><i data-icon="search"></i><input id="pal-q" data-i18n-placeholder="palette.placeholder" placeholder="Search downloads or type a command…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
     <div class="pal-list" id="pal-list"></div>
-    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> navigate</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>
+    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="palette.navigate">navigate</span></span><span><kbd>Enter</kbd> <span data-i18n="palette.select">select</span></span><span><kbd>Esc</kbd> <span data-i18n="palette.close">close</span></span></div>
   </dialog>
 
   <!-- New download -->
   <dialog id="dlg-add" class="modal composer">
     <form method="dialog" id="form-add">
       <div class="comp-top">
-        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur">New download</span>
+        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur" data-i18n="download.title">New download</span>
         <span class="grow"></span>
-        <button type="button" class="sq-btn" id="add-x" title="Close (Esc)"><i data-icon="x"></i></button>
+        <button type="button" class="sq-btn" id="add-x" data-i18n-title="common.closeEsc" title="Close (Esc)"><i data-icon="x"></i></button>
       </div>
-      <input id="add-url" class="comp-url" type="url" placeholder="Paste a link…" required autocomplete="off" spellcheck="false">
+      <input id="add-url" class="comp-url" type="url" data-i18n-placeholder="composer.urlPlaceholder" placeholder="Paste a link…" required autocomplete="off" spellcheck="false">
       <div class="comp-file" id="add-file" hidden>
         <div id="add-tile"></div>
         <div class="cf-body">
-          <input id="add-filename" class="cf-name" spellcheck="false" aria-label="File name">
+          <input id="add-filename" class="cf-name" spellcheck="false" data-i18n-aria-label="composer.fileName" aria-label="File name">
           <div class="cf-sub" id="add-sub"></div>
         </div>
       </div>
       <div class="comp-state" id="add-state"></div>
       <div class="chips" id="add-chips"></div>
       <div class="comp-foot">
-        <button type="button" class="ghost-btn" id="add-paste"><i data-icon="clipboard"></i>Paste from clipboard</button>
-        <button type="button" class="ghost-btn" id="add-grab" title="List the files a web page links to"><i data-icon="search"></i>Find files on a page</button>
+        <button type="button" class="ghost-btn" id="add-paste"><i data-icon="clipboard"></i><span data-i18n="composer.pasteClipboard">Paste from clipboard</span></button>
+        <button type="button" class="ghost-btn" id="add-grab" data-i18n-title="composer.findFilesHint" title="List the files a web page links to"><i data-icon="search"></i><span data-i18n="composer.findFiles">Find files on a page</span></button>
         <span class="grow"></span>
-        <button type="button" class="btn" id="add-later">Download later</button>
-        <button type="submit" class="btn primary" id="add-start">Download <kbd>Ctrl ↵</kbd></button>
+        <button type="button" class="btn" id="add-later" data-i18n="action.later">Download later</button>
+        <button type="submit" class="btn primary" id="add-start"><span data-i18n="common.download">Download</span> <kbd>Ctrl ↵</kbd></button>
       </div>
     </form>
   </dialog>
@@ -103,36 +103,36 @@
   <dialog id="dlg-grab" class="modal composer grab">
     <form method="dialog" id="form-grab">
       <div class="comp-top">
-        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur">Find files on a page</span>
+        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur" data-i18n="composer.findFiles">Find files on a page</span>
         <span class="grow"></span>
-        <button type="button" class="sq-btn" id="grab-x" title="Close (Esc)"><i data-icon="x"></i></button>
+        <button type="button" class="sq-btn" id="grab-x" data-i18n-title="common.closeEsc" title="Close (Esc)"><i data-icon="x"></i></button>
       </div>
-      <input id="grab-url" class="comp-url" type="url" placeholder="Paste a page address…" autocomplete="off" spellcheck="false">
+      <input id="grab-url" class="comp-url" type="url" data-i18n-placeholder="grab.urlPlaceholder" placeholder="Paste a page address…" autocomplete="off" spellcheck="false">
       <div class="comp-state" id="grab-state"></div>
       <div class="chips" id="grab-chips"></div>
       <div class="grab-list" id="grab-list"></div>
       <div class="comp-foot">
-        <button type="button" class="ghost-btn" id="grab-all">Select all</button>
+        <button type="button" class="ghost-btn" id="grab-all" data-i18n="common.selectAll">Select all</button>
         <span class="grow"></span>
-        <button type="button" class="btn primary" id="grab-go" disabled>Download</button>
+        <button type="button" class="btn primary" id="grab-go" data-i18n="common.download" disabled>Download</button>
       </div>
     </form>
   </dialog>
   <dialog id="dlg-playlist" class="modal composer grab">
     <form method="dialog" id="form-playlist">
       <div class="comp-top">
-        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur">Playlist</span>
+        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur" data-i18n="playlist.title">Playlist</span>
         <span class="grow"></span>
-        <button type="button" class="sq-btn" id="pl-x" title="Close (Esc)"><i data-icon="x"></i></button>
+        <button type="button" class="sq-btn" id="pl-x" data-i18n-title="common.closeEsc" title="Close (Esc)"><i data-icon="x"></i></button>
       </div>
       <div class="comp-url" id="pl-title" style="font-size:16px"></div>
       <div class="comp-state" id="pl-state"></div>
-      <div class="chips" id="pl-chips"><button type="button" class="chip" data-m="high"><span>Video, up to 1080p</span></button><button type="button" class="chip" data-m="best"><span>Video, best available</span></button><button type="button" class="chip" data-m="audio"><span>Audio only</span></button></div>
+      <div class="chips" id="pl-chips"><button type="button" class="chip" data-m="high"><span data-i18n="playlist.high">Video, up to 1080p</span></button><button type="button" class="chip" data-m="best"><span data-i18n="playlist.best">Video, best available</span></button><button type="button" class="chip" data-m="audio"><span data-i18n="playlist.audio">Audio only</span></button></div>
       <div class="grab-list" id="pl-list"></div>
       <div class="comp-foot">
-        <button type="button" class="ghost-btn" id="pl-all">Select none</button>
+        <button type="button" class="ghost-btn" id="pl-all" data-i18n="common.selectNone">Select none</button>
         <span class="grow"></span>
-        <button type="button" class="btn primary" id="pl-go" disabled>Download</button>
+        <button type="button" class="btn primary" id="pl-go" data-i18n="common.download" disabled>Download</button>
       </div>
     </form>
   </dialog>
@@ -263,10 +263,10 @@
     <form method="dialog">
       <h3 id="del-title">Remove download?</h3>
       <p id="del-text"></p>
-      <label class="check" id="del-files-row"><input type="checkbox" id="del-files"><span>Also delete the file from disk</span></label>
+      <label class="check" id="del-files-row"><input type="checkbox" id="del-files"><span data-i18n="delete.files">Also delete the file from disk</span></label>
       <div class="confirm-foot">
-        <button value="cancel" class="btn">Cancel</button>
-        <button value="ok" class="btn danger" id="del-ok">Remove</button>
+        <button value="cancel" class="btn" data-i18n="action.cancel">Cancel</button>
+        <button value="ok" class="btn danger" id="del-ok" data-i18n="action.remove">Remove</button>
       </div>
     </form>
   </dialog>
