@@ -38,6 +38,8 @@ const appWindow = currentWindow();
 // Refresh visible dynamic UI without discarding dialog input or selections.
 function renderDynamicChrome() {
   renderOnboard();
+  // Do not show a completed operation's notification in a different language.
+  $("toasts").querySelectorAll<HTMLElement>(".toast").forEach((el) => { if (el.dataset.language !== currentLanguage) el.remove(); });
   if (update) renderUpdate();
   if (menuContext) {
     const { x, y, above, kind } = menuContext;
@@ -57,10 +59,7 @@ function renderDynamicChrome() {
     else if (pl.error) $("pl-state").textContent = t("playlist.error", { error: pl.error });
     else $("pl-state").textContent = t("playlist.count", { count: pl.items.length });
   }
-  if ($("dlg-grab").open) {
-    renderGrab();
-    if (grab.all.length) $("grab-state").textContent = t("grab.files", { count: grabVisible().length });
-  }
+  if ($("dlg-grab").open) { renderGrab(); renderGrabState(); }
 }
 const target = (e: Event) => e.target as HTMLElement;
 
@@ -496,6 +495,7 @@ type ToastKind = "info" | "ok" | "err" | "dl";
 function toast(msg: string, kind: ToastKind = "info") {
   const el = document.createElement("div");
   el.className = "toast";
+  el.dataset.language = currentLanguage;
   const ic = kind === "ok" ? "check" : kind === "err" ? "alert" : kind === "dl" ? "download" : "info";
   el.innerHTML = `<span class="t-ic ${kind}">${icon(ic)}</span><span>${msg}</span>`;
   $("toasts").append(el);
@@ -605,8 +605,6 @@ function showMenu(x: number, y: number, entries: MenuLine[], above = false) {
 }
 function hideMenu() { $("menu").hidden = true; menuContext = null; }
 function showMenuAt(x: number, y: number, context: MenuSpec, entries: MenuLine[]) {
-  const wasOpen = !$("menu").hidden;
-  if (wasOpen) $("menu").hidden = true;
   showMenu(x, y, entries, context.above);
   menuContext = { ...context, x, y };
 }
@@ -959,7 +957,11 @@ $("pl-go").onclick = async () => {
 
 // ---------- find files on a page ----------
 type Found = { url: string; name: string };
-const grab = { all: [] as Found[], picked: new Set<string>(), cat: "File", q: "" };
+const grab: { all: Found[]; picked: Set<string>; cat: string; q: string; state: "idle" | "loading" | "files" | "none" | "error"; error: string } = { all: [], picked: new Set(), cat: "File", q: "", state: "idle", error: "" };
+function renderGrabState() {
+  const key = grab.state === "loading" ? "grab.loading" : grab.state === "files" ? "grab.files" : grab.state === "none" ? "grab.none" : grab.state === "error" ? "grab.error" : null;
+  $("grab-state").textContent = key ? t(key, { count: grabVisible().length, error: grab.error }) : "";
+}
 const looksLikeFile = (n: string) => /\.[a-z0-9]{2,5}$/i.test(n) && !/\.(html?|php|aspx?|jsp|js|css|json|xml|map)$/i.test(n);
 function grabVisible(): Found[] {
   return grab.all.filter((f) => (grab.cat === "File" ? looksLikeFile(f.name) : grab.cat === "All" ? true : looksLikeFile(f.name) && catOf(f.name) === grab.cat));
@@ -977,19 +979,19 @@ function renderGrab() {
 async function loadGrab() {
   const url = $("grab-url").value.trim();
   if (!/^https?:\/\//i.test(url)) return;
-  $("grab-state").textContent = t("grab.loading");
+  grab.state = "loading"; grab.error = ""; renderGrabState();
   try {
     grab.all = await invoke("grab_page", { url });
     grab.picked.clear();
-    $("grab-state").textContent = t(grab.all.length ? "grab.files" : "grab.none", { count: grabVisible().length });
-    renderGrab();
-  } catch (e) { $("grab-state").textContent = t("grab.error", { error: String(e) }); }
+    grab.state = grab.all.length ? "files" : "none";
+    renderGrabState(); renderGrab();
+  } catch (e) { grab.state = "error"; grab.error = String(e); renderGrabState(); }
 }
 $("add-grab").onclick = () => {
   const url = $("add-url").value.trim();
   $("dlg-add").close();
   $("grab-url").value = /^https?:\/\//i.test(url) ? url : "";
-  grab.all = []; grab.picked.clear(); grab.cat = "File"; $("grab-state").textContent = ""; renderGrab();
+  grab.all = []; grab.picked.clear(); grab.cat = "File"; grab.state = "idle"; grab.error = ""; renderGrabState(); renderGrab();
   $("dlg-grab").showModal();
   $("grab-url").focus();
   if ($("grab-url").value) loadGrab();
