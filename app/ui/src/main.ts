@@ -5,10 +5,12 @@ import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar } from "./util";
-import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, type MessageKey } from "./i18n";
+import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
+type CountKey = "composer.metalinkAdded" | "toast.adding" | "playlist.downloadCount" | "grab.downloadCount";
+const countText = (key: CountKey, count: number) => t(pluralKey(key, count), { count });
 // Translate in place: icons and listeners on the surrounding controls survive.
 function applyLanguage(language?: string | null) {
   currentLanguage = normalizeLanguage(language);
@@ -53,13 +55,8 @@ function renderDynamicChrome() {
     renderChips();
     setState(add.kind, add.kind === "error" ? t(add.errorKey, { error: add.error }) : "");
   }
-  if ($("dlg-playlist").open) {
-    renderPlaylist();
-    if (pl.loading) $("pl-state").textContent = t("playlist.loading");
-    else if (pl.error) $("pl-state").textContent = t("playlist.error", { error: pl.error });
-    else $("pl-state").textContent = t("playlist.count", { count: pl.items.length });
-  }
-  if ($("dlg-grab").open) { renderGrab(); renderGrabState(); }
+  if ($("dlg-playlist").open) { renderPlaylistControls(); renderPlaylistState(); }
+  if ($("dlg-grab").open) { renderGrabControls(); renderGrabState(); }
 }
 const target = (e: Event) => e.target as HTMLElement;
 
@@ -432,13 +429,13 @@ async function openExtensionGuide(browserId?: string) {
   }, 1500);
 }
 async function openExtPage(id: string) {
-  copy($("ext-path").textContent || "", t("browser.copiedPicker"));
+  copy($("ext-path").textContent || "", "browser.copiedPicker");
   try { await invoke("open_extensions_page", { browser: id }); }
   catch (e) { toast(esc(String(e)), "err"); }
 }
 $("ext-browsers").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-open-ext]"); if (b) openExtPage(b.dataset.openExt!); });
 $("ext-copy").innerHTML = icon("copy");
-$("ext-copy").onclick = () => copy($("ext-path").textContent || "", t("browser.copied"));
+$("ext-copy").onclick = () => copy($("ext-path").textContent || "", "browser.copied");
 $("ext-open").onclick = () => call("open_extension_folder");
 $("ext-ff-store").onclick = (e) => { e.preventDefault(); openStore("firefox"); };
 $("onboard").addEventListener("click", async (e) => {
@@ -510,7 +507,7 @@ async function call<K extends keyof Commands>(cmd: K, ...args: Commands[K][0] ex
 // ---------- actions ----------
 const resume = (ids: number[]) => { if (ids.length) call("resume", { ids }); };
 const pause = (ids: number[]) => { if (ids.length) call("pause", { ids }); };
-const copy = (text: string, msg: string) => navigator.clipboard.writeText(text).then(() => toast(msg, "ok"));
+const copy = (text: string, key: MessageKey) => navigator.clipboard.writeText(text).then(() => toast(t(key), "ok"));
 function toggle(it: Item | null | undefined) {
   if (!it || it.status === "completed") return;
   if (isActive(it)) pause([it.id]); else resume([it.id]);
@@ -571,8 +568,8 @@ function act(name: string, it: Item | null | undefined, anchor?: HTMLElement) {
     case "pause": return pause([it.id]);
     case "resume": return resume([it.id]);
     case "browser": return void call("open_in_browser", { url: it.url });
-    case "copy": return void copy(it.url, t("toast.linkCopied"));
-    case "copy-path": return void copy(it.path, t("toast.pathCopied"));
+    case "copy": return void copy(it.url, "toast.linkCopied");
+    case "copy-path": return void copy(it.path, "toast.pathCopied");
     case "delete": return askDelete(it);
     case "more": { const r = anchor!.getBoundingClientRect(); return itemMenu(it, r.right - 220, r.top - 8, true); }
   }
@@ -883,7 +880,7 @@ async function probe() {
       const [name, n] = await invoke("add_metalink", { url });
       $("dlg-add").close();
       if (state.view !== "all" && state.view !== "active") state.view = "all";
-      toast(esc(t("composer.metalinkAdded", { name, count: n })), "dl");
+      toast(esc(t(pluralKey("composer.metalinkAdded", n), { name, count: n })), "dl");
     } catch (e) { add.errorKey = "composer.metalinkError"; add.error = String(e); setState("error", t(add.errorKey, { error: add.error })); }
     return;
   }
@@ -920,13 +917,20 @@ async function probe() {
 type PlEntry = { url: string; title: string; duration: number | null };
 const pl = { items: [] as PlEntry[], picked: new Set<string>(), mode: "high", loading: false, error: "" };
 const length = (s: number | null) => (s ? (s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}` : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`) : "");
-function renderPlaylist() {
-  $("pl-chips").querySelectorAll<HTMLElement>("[data-m]").forEach((c) => c.classList.toggle("on", c.dataset.m === pl.mode));
+function renderPlaylistRows() {
   $("pl-list").innerHTML = pl.items.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${pl.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.title)}">${esc(f.title)}</span><span class="gh">${length(f.duration)}</span></label>`).join("");
+  $("pl-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => { input.checked ? pl.picked.add(input.dataset.u!) : pl.picked.delete(input.dataset.u!); renderPlaylistControls(); }; });
+}
+function renderPlaylistControls() {
+  $("pl-chips").querySelectorAll<HTMLElement>("[data-m]").forEach((c) => c.classList.toggle("on", c.dataset.m === pl.mode));
   const n = pl.picked.size;
   $("pl-go").disabled = !n;
-  $("pl-go").textContent = n ? t("playlist.downloadCount", { count: n }) : t("common.download");
+  $("pl-go").textContent = n ? countText("playlist.downloadCount", n) : t("common.download");
   $("pl-all").textContent = t(pl.items.length && pl.picked.size === pl.items.length ? "common.selectNone" : "common.selectAll");
+}
+function renderPlaylist() { renderPlaylistRows(); renderPlaylistControls(); }
+function renderPlaylistState() {
+  $("pl-state").textContent = pl.loading ? t("playlist.loading") : pl.error ? t("playlist.error", { error: pl.error }) : t("playlist.count", { count: pl.items.length });
 }
 async function openPlaylist(url: string) {
   pl.items = []; pl.picked.clear(); pl.mode = "high"; pl.loading = true; pl.error = "";
@@ -939,20 +943,18 @@ async function openPlaylist(url: string) {
     pl.loading = false;
     pl.items = info.entries; pl.picked = new Set(info.entries.map((e) => e.url));
     $("pl-title").textContent = info.title;
-    $("pl-state").textContent = t("playlist.count", { count: info.entries.length });
-    renderPlaylist();
-  } catch (e) { pl.loading = false; pl.error = String(e); $("pl-state").textContent = t("playlist.error", { error: pl.error }); }
+    renderPlaylistState(); renderPlaylist();
+  } catch (e) { pl.loading = false; pl.error = String(e); renderPlaylistState(); }
 }
 $("pl-x").onclick = () => $("dlg-playlist").close();
-$("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylist(); } });
-$("pl-list").addEventListener("change", (e) => { const i = target(e) as HTMLInputElement; if (i.dataset.u) { i.checked ? pl.picked.add(i.dataset.u) : pl.picked.delete(i.dataset.u); renderPlaylist(); } });
-$("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylist(); };
+$("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
+$("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {
   const entries = pl.items.filter((e) => pl.picked.has(e.url)).map((e) => ({ url: e.url, title: e.title }));
   const n = await invoke("add_playlist", { entries, mode: pl.mode }).catch(() => 0);
   $("dlg-playlist").close();
   if (state.view !== "all" && state.view !== "active") state.view = "all";
-  toast(t("toast.adding", { count: n }), "dl");
+  toast(countText("toast.adding", n), "dl");
 };
 
 // ---------- find files on a page ----------
@@ -960,22 +962,34 @@ type Found = { url: string; name: string };
 const grab: { all: Found[]; picked: Set<string>; cat: string; q: string; state: "idle" | "loading" | "files" | "none" | "error"; error: string } = { all: [], picked: new Set(), cat: "File", q: "", state: "idle", error: "" };
 function renderGrabState() {
   const key = grab.state === "loading" ? "grab.loading" : grab.state === "files" ? "grab.files" : grab.state === "none" ? "grab.none" : grab.state === "error" ? "grab.error" : null;
-  $("grab-state").textContent = key ? t(key, { count: grabVisible().length, error: grab.error }) : "";
+  $("grab-state").textContent = key ? t(key, { count: grab.all.filter((f) => looksLikeFile(f.name)).length, error: grab.error }) : "";
 }
 const looksLikeFile = (n: string) => /\.[a-z0-9]{2,5}$/i.test(n) && !/\.(html?|php|aspx?|jsp|js|css|json|xml|map)$/i.test(n);
 function grabVisible(): Found[] {
   return grab.all.filter((f) => (grab.cat === "File" ? looksLikeFile(f.name) : grab.cat === "All" ? true : looksLikeFile(f.name) && catOf(f.name) === grab.cat));
 }
-function renderGrab() {
+function renderGrabRows() {
   const list = grabVisible();
+  $("grab-list").innerHTML = list.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${grab.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.url)}">${esc(f.name || f.url)}</span><span class="gh">${esc(host(f.url))}</span></label>`).join("") || `<p class="muted" style="padding:10px 12px" data-i18n="grab.empty">${t("grab.empty")}</p>`;
+  $("grab-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => { input.checked ? grab.picked.add(input.dataset.u!) : grab.picked.delete(input.dataset.u!); renderGrabControls(); }; });
+}
+function renderGrabChips() {
   const cats = ["File", ...Object.keys(CATS).filter((c) => c !== "Other" && grab.all.some((f) => looksLikeFile(f.name) && catOf(f.name) === c)), "All"];
   $("grab-chips").innerHTML = cats.map((c) => `<button type="button" class="chip${c === grab.cat ? " on" : ""}" data-c="${c}"><span>${c === "File" ? t("grab.allFiles") : c === "All" ? t("grab.everyLink") : esc(categoryName(c))}</span></button>`).join("");
-  $("grab-list").innerHTML = list.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${grab.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.url)}">${esc(f.name || f.url)}</span><span class="gh">${esc(host(f.url))}</span></label>`).join("") || `<p class="muted" style="padding:10px 12px">${t("grab.empty")}</p>`;
+}
+function renderGrabControls() {
+  const list = grabVisible();
+  $("grab-chips").querySelectorAll<HTMLElement>("[data-c]").forEach((chip) => {
+    const c = chip.dataset.c!;
+    chip.classList.toggle("on", c === grab.cat);
+    chip.textContent = c === "File" ? t("grab.allFiles") : c === "All" ? t("grab.everyLink") : categoryName(c);
+  });
   const n = grab.picked.size;
   $("grab-go").disabled = !n;
-  $("grab-go").textContent = n ? t("grab.downloadCount", { count: n }) : t("common.download");
+  $("grab-go").textContent = n ? countText("grab.downloadCount", n) : t("common.download");
   $("grab-all").textContent = t(list.length && list.every((f) => grab.picked.has(f.url)) ? "common.selectNone" : "common.selectAll");
 }
+function renderGrab() { renderGrabRows(); renderGrabChips(); renderGrabControls(); }
 async function loadGrab() {
   const url = $("grab-url").value.trim();
   if (!/^https?:\/\//i.test(url)) return;
@@ -999,14 +1013,13 @@ $("add-grab").onclick = () => {
 $("grab-x").onclick = () => $("dlg-grab").close();
 $("grab-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadGrab(); } });
 $("grab-url").addEventListener("paste", () => setTimeout(loadGrab, 50));
-$("grab-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-c]"); if (b) { grab.cat = b.dataset.c!; renderGrab(); } });
-$("grab-list").addEventListener("change", (e) => { const i = target(e) as HTMLInputElement; if (i.dataset.u) { i.checked ? grab.picked.add(i.dataset.u) : grab.picked.delete(i.dataset.u); renderGrab(); } });
-$("grab-all").onclick = () => { const list = grabVisible(); const all = list.every((f) => grab.picked.has(f.url)); list.forEach((f) => (all ? grab.picked.delete(f.url) : grab.picked.add(f.url))); renderGrab(); };
+$("grab-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-c]"); if (b) { grab.cat = b.dataset.c!; renderGrabRows(); renderGrabControls(); } });
+$("grab-all").onclick = () => { const list = grabVisible(); const all = list.every((f) => grab.picked.has(f.url)); list.forEach((f) => (all ? grab.picked.delete(f.url) : grab.picked.add(f.url))); renderGrabRows(); renderGrabControls(); };
 $("grab-go").onclick = async () => {
   const n = await invoke("add_links", { text: [...grab.picked].join("\n") }).catch(() => 0);
   $("dlg-grab").close();
   if (state.view !== "all" && state.view !== "active") state.view = "all";
-  toast(t("toast.adding", { count: n }), "dl");
+  toast(countText("toast.adding", n), "dl");
 };
 
 // Several links, or a [01-50] pattern: add them all at once.
@@ -1018,7 +1031,7 @@ $("add-url").addEventListener("paste", async (e) => {
   if (!n) return toast(t("toast.pasteNoLinks"), "err");
   $("dlg-add").close();
   if (state.view !== "all" && state.view !== "active") state.view = "all";
-  toast(t("toast.adding", { count: n }), "dl");
+  toast(countText("toast.adding", n), "dl");
 });
 $("add-url").addEventListener("input", () => { clearTimeout(add.timer); add.timer = window.setTimeout(probe, 400); });
 $("add-chips").addEventListener("click", async (e) => {
