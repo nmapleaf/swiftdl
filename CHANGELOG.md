@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-29
+
 ### Added
 - **English and Simplified Chinese interface support.** Choose a language in
   Settings > General > Languages. The preview is immediate; Save keeps it and
@@ -378,7 +380,8 @@ uses [Semantic Versioning](https://semver.org/).
 - GitHub Actions for CI and tagged releases (Windows, macOS, Linux and the
   extension zip).
 
-[Unreleased]: https://github.com/harshsinghsv/swiftdl/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/nmapleaf/swiftdl/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/nmapleaf/swiftdl/compare/39ff744799d8aaa9a218595fb256101936c2f1c4...v0.5.2
 [0.4.2]: https://github.com/harshsinghsv/swiftdl/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/harshsinghsv/swiftdl/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/harshsinghsv/swiftdl/compare/v0.3.5...v0.4.0
