@@ -36,6 +36,23 @@ test("an older failed playlist probe cannot overwrite a newer successful one", a
   assert.equal(state.loading, false);
 });
 
+test("a late close event cannot cancel a probe after the dialog reopened", async () => {
+  const state = { seq: 0, loading: false, error: "" };
+  const a = deferred<Playlist>(), b = deferred<Playlist>();
+  let title = "";
+  const first = load(state, a.promise, (info) => { title = info.title; });
+  // Real close handler: if (!dialog.open) cancelPlaylistRequest(state).
+  const close = (open: boolean) => { if (!open) cancelPlaylistRequest(state); };
+  close(false);
+  const second = load(state, b.promise, (info) => { title = info.title; });
+  close(true); // queued close from A; B has already reopened the dialog.
+  b.resolve({ title: "B", entries: ["B video"] });
+  await second;
+  assert.equal(title, "B");
+  a.reject("A failed");
+  await first;
+});
+
 test("Escape/close invalidates a pending probe and its late success", async () => {
   const state = { seq: 0, loading: false, error: "" };
   let applied = false;
