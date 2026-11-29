@@ -46,9 +46,12 @@ function renderDynamicChrome() {
   if (update) renderUpdate();
   if (menuContext) {
     const { x, y, above, kind } = menuContext;
+    const focused = document.activeElement instanceof HTMLElement && $("menu").contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.i : undefined;
     if (kind === "item") itemMenu(menuContext.item, x, y, above);
     else if (kind === "many") manyMenu(menuContext.items, x, y, above);
     else showMenuAt(x, y, { ...menuContext, kind, above }, limitEntries());
+    if (focused !== undefined) $("menu").querySelector<HTMLButtonElement>(`button[data-i="${focused}"]:not(:disabled)`)?.focus();
   }
   if ($("dlg-palette").open) renderPalette();
   if ($("dlg-delete").open) renderDelete(false);
