@@ -14,11 +14,14 @@ declare global { interface Window { __video?: unknown } }
 
   const MB = 1024 * 1024, GB = 1024 * MB;
   const now = Date.now();
+  // Keep only the preview language across reloads, never credentials or paths.
+  let previewLanguage = "en";
+  try { previewLanguage = localStorage.getItem("swiftdl.preview.language") || "en"; } catch { /* Storage may be blocked. */ }
   let nextId = 1;
   let settings: Settings = {
     downloadDir: "C:\\Users\\you\\Downloads", connections: 8, maxConcurrent: 3, speedLimitKib: 0,
     sortIntoCategories: true, askBeforeDownload: true, notifyOnComplete: true,
-    offerExtension: true, onboardingDismissed: false, showProgressWindow: true, closeToTray: true, theme: "system", seedUntil: "stop", whenDone: "nothing", startAt: 0, proxy: "", bindAddress: "", watchClipboard: false, runAtStartup: true, extractArchives: false, debridProvider: "realdebrid", debridToken: "", uiScale: 100, videoDefault: "ask", apiEnabled: false, apiPort: 6800, apiSecret: "", apiLan: false,
+    offerExtension: true, onboardingDismissed: false, showProgressWindow: true, closeToTray: true, theme: "system", language: previewLanguage, seedUntil: "stop", whenDone: "nothing", startAt: 0, proxy: "", bindAddress: "", watchClipboard: false, runAtStartup: true, extractArchives: false, debridProvider: "realdebrid", debridToken: "", uiScale: 100, videoDefault: "ask", apiEnabled: false, apiPort: 6800, apiSecret: "", apiLan: false,
   };
   if (VIDEO) Object.assign(settings, { downloadDir: "C:\\Users\\Harsh\\Downloads", onboardingDismissed: true });
   const catFor = (name: string) => {
@@ -152,7 +155,11 @@ declare global { interface Window { __video?: unknown } }
     pause: ({ ids }) => items.filter((i) => ids.includes(i.id) && ["downloading", "queued"].includes(i.status)).forEach((i) => { i.status = "paused"; i.speed = 0; }),
     resume: ({ ids }) => { items.filter((i) => ids.includes(i.id) && ["paused", "error"].includes(i.status)).forEach((i) => { i.status = "queued"; i.error = null; }); schedule(); },
     remove: ({ ids }) => { for (const id of ids) { const k = items.findIndex((i) => i.id === id); if (k >= 0) items.splice(k, 1); sims.delete(id); } },
-    set_settings: ({ settings: s }) => { settings = s; schedule(); },
+    set_settings: ({ settings: s }) => {
+      settings = s;
+      try { localStorage.setItem("swiftdl.preview.language", s.language); } catch { /* Preview remains usable without storage. */ }
+      schedule();
+    },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
     pick_folder: () => "C:\\Users\\you\\Desktop",
     open_file: () => {}, open_folder: () => {}, open_url: () => {}, open_extension_folder: () => {},

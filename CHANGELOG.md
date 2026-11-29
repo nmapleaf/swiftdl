@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **English and Simplified Chinese interface support.** Choose a language in
+  Settings > General > Languages. The preview is immediate; Save keeps it and
+  Cancel restores the saved language. The main navigation, download states and
+  General settings are translated.
+
 ## [0.5.1] - 2026-11-26
 
 ### Added
