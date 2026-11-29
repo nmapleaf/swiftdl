@@ -714,7 +714,8 @@ $("limit-btn").onclick = (e) => { const r = (e.currentTarget as HTMLElement).get
 document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey, k = e.key;
   if (mod && k.toLowerCase() === "k") { e.preventDefault(); if (!$("dlg-palette").open) openPalette(); return; }
-  if (document.querySelector("dialog[open]") || target(e).matches?.("input") || $("menu").contains(target(e))) return;
+  if (document.querySelector("dialog[open]") || target(e).matches?.("input")) return;
+  if ($("menu").contains(target(e)) && (k === "Enter" || k === " ")) return;
   const it = byId(state.selected);
   if (mod && k.toLowerCase() === "n") { e.preventDefault(); openComposer(); }
   else if (mod && k === ",") { e.preventDefault(); openSettings(); }
