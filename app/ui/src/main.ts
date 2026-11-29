@@ -53,7 +53,12 @@ function renderDynamicChrome() {
     else showMenuAt(x, y, { ...menuContext, kind, above }, limitEntries());
     if (focused !== undefined) $("menu").querySelector<HTMLButtonElement>(`button[data-i="${focused}"]:not(:disabled)`)?.focus();
   }
-  if ($("dlg-palette").open) renderPalette();
+  if ($("dlg-palette").open) {
+    const previous = selectable()[pal.sel]?.id;
+    renderPalette();
+    pal.sel = previous ? selectable().findIndex((item) => item.id === previous) : -1;
+    renderPalette();
+  }
   if ($("dlg-delete").open) renderDelete(false);
   if ($("dlg-add").open) {
     renderChips();
@@ -1004,7 +1009,12 @@ function grabVisible(): Found[] {
 function renderGrabRows() {
   const list = grabVisible();
   $("grab-list").innerHTML = list.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${grab.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.url)}">${esc(f.name || f.url)}</span><span class="gh">${esc(host(f.url))}</span></label>`).join("") || `<p class="muted" style="padding:10px 12px" data-i18n="grab.empty">${t("grab.empty")}</p>`;
-  $("grab-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => { input.checked ? grab.picked.add(input.dataset.u!) : grab.picked.delete(input.dataset.u!); renderGrabControls(); }; });
+  $("grab-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((input) => { input.onchange = () => {
+    const url = input.dataset.u!;
+    input.checked ? grab.picked.add(url) : grab.picked.delete(url);
+    $("grab-list").querySelectorAll<HTMLInputElement>("input[data-u]").forEach((other) => { if (other !== input && other.dataset.u === url) other.checked = input.checked; });
+    renderGrabControls();
+  }; });
 }
 function renderGrabChips() {
   const cats = ["File", ...Object.keys(CATS).filter((c) => c !== "Other" && grab.all.some((f) => looksLikeFile(f.name) && catOf(f.name) === c)), "All"];
