@@ -137,6 +137,14 @@ declare global { interface Window { __video?: unknown } }
     };
   } else setInterval(step, 500);
 
+  // Browser tabs have separate mock backends, unlike the app's shared Rust
+  // settings. Mirror the persisted language into other open preview tabs.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== "swiftdl.preview.language") return;
+    settings = { ...settings, language: e.newValue || "en" };
+    emit("settings", { ...settings });
+  });
+
   type Impl = { [K in keyof Commands]: (args: Commands[K][0]) => Commands[K][1] | Promise<Commands[K][1]> };
   const commands: Impl = {
     get_state: () => ({ items: clone(), settings: { ...settings }, pending: [], version: "0.1.0 (preview)" }),
@@ -158,6 +166,9 @@ declare global { interface Window { __video?: unknown } }
     set_settings: ({ settings: s }) => {
       settings = s;
       try { localStorage.setItem("swiftdl.preview.language", s.language); } catch { /* Preview remains usable without storage. */ }
+      // Match the Rust backend: an already-open independent window follows
+      // settings saved in the main window without recreating its form.
+      emit("settings", { ...settings });
       schedule();
     },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },

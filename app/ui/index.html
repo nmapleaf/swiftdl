@@ -179,53 +179,53 @@
           </div>
         </section>
         <section data-panel="speed" hidden>
-          <h2>Speed</h2>
+          <h2 data-i18n="settings.speed">Speed</h2>
           <div class="set-group">
-            <div class="set-row"><div class="sr-text"><b>Connections per download</b><span>More connections are faster on servers that limit each one</span></div><div class="stepper" data-for="set-conns"><button type="button" data-d="-1">−</button><input id="set-conns" type="number" min="1" max="32"><button type="button" data-d="1">+</button></div></div>
-            <div class="set-row"><div class="sr-text"><b>Simultaneous downloads</b><span>Others wait in the queue</span></div><div class="stepper" data-for="set-concurrent"><button type="button" data-d="-1">−</button><input id="set-concurrent" type="number" min="1" max="10"><button type="button" data-d="1">+</button></div></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.connections">Connections per download</b><span data-i18n="settings.connectionsHint">More connections are faster on servers that limit each one</span></div><div class="stepper" data-for="set-conns"><button type="button" data-d="-1">−</button><input id="set-conns" type="number" min="1" max="32"><button type="button" data-d="1">+</button></div></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.concurrent">Simultaneous downloads</b><span data-i18n="settings.concurrentHint">Others wait in the queue</span></div><div class="stepper" data-for="set-concurrent"><button type="button" data-d="-1">−</button><input id="set-concurrent" type="number" min="1" max="10"><button type="button" data-d="1">+</button></div></div>
           </div>
           <div class="set-group">
-            <div class="set-row col"><div class="sr-text"><b>Speed limit</b><span>Shared across all downloads</span></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.speedLimit">Speed limit</b><span data-i18n="settings.speedLimitHint">Shared across all downloads</span></div>
               <div class="seg" id="set-limits"></div>
-              <label class="custom">Custom <input id="set-limit-custom" type="number" min="0" step="64" placeholder="—"> KB/s</label>
+              <label class="custom"><span data-i18n="settings.custom">Custom</span> <input id="set-limit-custom" type="number" min="0" step="64" placeholder="—"> KB/s</label>
             </div>
           </div>
           <div class="set-group">
-            <div class="set-row"><div class="sr-text"><b>Proxy</b><span>Like http://127.0.0.1:8080 or socks5://127.0.0.1:1080. Empty follows your system. Restart SwiftDL to apply.</span></div><input id="set-proxy" class="txt" placeholder="None" spellcheck="false" autocomplete="off"></div>
-            <div class="set-row"><div class="sr-text"><b>Debrid service</b><span>Links from file-hosting sites the service supports download through your account there.</span></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.proxy">Proxy</b><span data-i18n="settings.proxyHint">Like http://127.0.0.1:8080 or socks5://127.0.0.1:1080. Empty follows your system. Restart SwiftDL to apply.</span></div><input id="set-proxy" class="txt" placeholder="None" spellcheck="false" autocomplete="off"></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.debrid">Debrid service</b><span data-i18n="settings.debridHint">Links from file-hosting sites the service supports download through your account there.</span></div>
               <div class="seg" id="set-debrid-provider"><button type="button" data-v="realdebrid">Real-Debrid</button><button type="button" data-v="alldebrid">AllDebrid</button><button type="button" data-v="premiumize">Premiumize</button></div></div>
-            <div class="set-row"><div class="sr-text"><b>Debrid API token</b><span>From the service's account page: real-debrid.com/apitoken, alldebrid.com/apikeys or premiumize.me/account.</span></div><input id="set-debrid" class="txt" type="password" placeholder="Not used" spellcheck="false" autocomplete="off"></div>
-            <div class="set-row"><div class="sr-text"><b>Network address</b><span>Send downloads out only from this address, such as your VPN's. If it goes away, downloads stop instead of using another route. Restart SwiftDL to apply.</span></div><input id="set-bind" class="txt" placeholder="Any" spellcheck="false" autocomplete="off"></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.debridToken">Debrid API token</b><span data-i18n="settings.debridTokenHint">From the service's account page: real-debrid.com/apitoken, alldebrid.com/apikeys or premiumize.me/account.</span></div><input id="set-debrid" class="txt" type="password" placeholder="Not used" spellcheck="false" autocomplete="off"></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.networkAddress">Network address</b><span data-i18n="settings.networkAddressHint">Send downloads out only from this address, such as your VPN's. If it goes away, downloads stop instead of using another route. Restart SwiftDL to apply.</span></div><input id="set-bind" class="txt" placeholder="Any" spellcheck="false" autocomplete="off"></div>
           </div>
-          <h2>Local API</h2>
+          <h2 data-i18n="settings.localApi">Local API</h2>
           <div class="set-group">
-            <label class="set-row"><div class="sr-text"><b>aria2-compatible API</b><span>Lets tools like AriaNg and scripts control SwiftDL. Local only, and every call needs the secret. Restart SwiftDL to apply.</span></div><span class="switch"><input type="checkbox" id="set-api"><i></i></span></label>
-            <div class="set-row"><div class="sr-text"><b>Port</b><span id="set-api-hint">Open http://127.0.0.1:6800 for the web remote</span></div><input id="set-api-port" class="txt" type="number" min="1024" max="65535" placeholder="6800"></div>
-            <div class="set-row"><div class="sr-text"><b>Secret</b><span>Used as token:SECRET in each call</span></div><input id="set-api-secret" class="txt" spellcheck="false" autocomplete="off" placeholder="Made when you turn it on"></div>
-            <label class="set-row"><div class="sr-text"><b>Allow other devices on my network</b><span>For a phone. Anyone on your Wi-Fi who knows the secret could control SwiftDL, and the connection isn't encrypted, so only use a network you trust. Needs a secret of 12 or more characters.</span></div><span class="switch"><input type="checkbox" id="set-api-lan"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.api">aria2-compatible API</b><span data-i18n="settings.apiHint">Lets tools like AriaNg and scripts control SwiftDL. Local only, and every call needs the secret. Restart SwiftDL to apply.</span></div><span class="switch"><input type="checkbox" id="set-api"><i></i></span></label>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.port">Port</b><span id="set-api-hint">Open http://127.0.0.1:6800 for the web remote</span></div><input id="set-api-port" class="txt" type="number" min="1024" max="65535" placeholder="6800"></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.secret">Secret</b><span data-i18n="settings.secretHint">Used as token:SECRET in each call</span></div><input id="set-api-secret" class="txt" spellcheck="false" autocomplete="off" placeholder="Made when you turn it on"></div>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.apiLan">Allow other devices on my network</b><span data-i18n="settings.apiLanHint">For a phone. Anyone on your Wi-Fi who knows the secret could control SwiftDL, and the connection isn't encrypted, so only use a network you trust. Needs a secret of 12 or more characters.</span></div><span class="switch"><input type="checkbox" id="set-api-lan"><i></i></span></label>
           </div>
-          <h2>Automation</h2>
+          <h2 data-i18n="settings.automation">Automation</h2>
           <div class="set-group">
-            <div class="set-row col"><div class="sr-text"><b>When all downloads finish</b><span>Happens once, then goes back to doing nothing</span></div>
-              <div class="seg" id="set-whendone"><button type="button" data-v="nothing">Nothing</button><button type="button" data-v="close">Quit SwiftDL</button><button type="button" data-v="sleep">Sleep</button><button type="button" data-v="shutdown">Shut down</button></div></div>
-            <div class="set-row"><div class="sr-text"><b>Start the queue at</b><span id="set-startat-hint">Downloads wait until this time, once</span></div>
-              <span class="custom"><input id="set-startat" type="time"> <button type="button" class="btn sm" id="set-startat-clear">Clear</button></span></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.whenDone">When all downloads finish</b><span data-i18n="settings.whenDoneHint">Happens once, then goes back to doing nothing</span></div>
+              <div class="seg" id="set-whendone"><button type="button" data-v="nothing" data-i18n="settings.whenDone.nothing">Nothing</button><button type="button" data-v="close" data-i18n="settings.whenDone.close">Quit SwiftDL</button><button type="button" data-v="sleep" data-i18n="settings.whenDone.sleep">Sleep</button><button type="button" data-v="shutdown" data-i18n="settings.whenDone.shutdown">Shut down</button></div></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.startAt">Start the queue at</b><span id="set-startat-hint">Downloads wait until this time, once</span></div>
+              <span class="custom"><input id="set-startat" type="time"> <button type="button" class="btn sm" id="set-startat-clear" data-i18n="settings.startAtClear">Clear</button></span></div>
           </div>
         </section>
         <section data-panel="browser" hidden>
-          <h2>Browser extension</h2>
-          <p class="lead">The extension sends browser downloads to SwiftDL, with your cookies so downloads behind a login work, and adds a download button to videos.</p>
+          <h2 data-i18n="settings.browserExtension">Browser extension</h2>
+          <p class="lead" data-i18n="settings.browserLead">The extension sends browser downloads to SwiftDL, with your cookies so downloads behind a login work, and adds a download button to videos.</p>
           <div class="ext-status" id="ext-status"></div>
           <div class="set-group" id="browser-list"></div>
-          <p class="set-note" id="ext-saveas" hidden>Browser still asks where to save? Turn off <b>Ask where to save each file before downloading</b> in its download settings, so only SwiftDL asks.</p>
+          <p class="set-note" id="ext-saveas" data-i18n="settings.browserSaveAs" hidden>Browser still asks where to save? Turn off Ask where to save each file before downloading in its download settings, so only SwiftDL asks.</p>
           <div class="set-group">
-            <label class="set-row"><div class="sr-text"><b>Offer the extension automatically</b><span>Supported browsers ask once, the next time they start</span></div><span class="switch"><input type="checkbox" id="set-offer"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.extensionAuto">Offer the extension automatically</b><span data-i18n="settings.extensionAutoHint">Supported browsers ask once, the next time they start</span></div><span class="switch"><input type="checkbox" id="set-offer"><i></i></span></label>
           </div>
         </section>
         <section data-panel="about" hidden>
-          <div class="about"><img src="logo.svg" alt="" width="64" height="64"><h2>SwiftDL</h2><p id="version"></p><p class="muted">Fast, resumable downloads with many connections at once.<br>Free and open source.</p></div>
+          <div class="about"><img src="logo.svg" alt="" width="64" height="64"><h2>SwiftDL</h2><p id="version"></p><p class="muted" data-i18n="about.tagline">Fast, resumable downloads with many connections at once. Free and open source.</p></div>
           <div class="set-group">
-            <div class="set-row"><div class="sr-text"><b>Debug log</b><span>What SwiftDL did and any errors. Attach it when you report a bug.</span></div><button type="button" class="btn sm" id="set-log">Open log</button></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="browser.debugLog">Debug log</b><span data-i18n="browser.debugLogHint">What SwiftDL did and any errors. Attach it when you report a bug.</span></div><button type="button" class="btn sm" id="set-log" data-i18n="about.log">Open log</button></div>
           </div>
         </section>
         <div class="set-foot">
@@ -240,21 +240,21 @@
   <!-- Install the extension from the folder SwiftDL ships with -->
   <dialog id="dlg-ext" class="modal guide">
     <form method="dialog">
-      <h3>Add the browser extension</h3>
-      <p class="muted">The extension came with SwiftDL. Add it in four steps; this window notices as soon as it connects.</p>
+      <h3 data-i18n="browser.guideTitle">Add the browser extension</h3>
+      <p class="muted" data-i18n="browser.guideLead">The extension came with SwiftDL. Add it in four steps; this window notices as soon as it connects.</p>
       <ol class="guide-steps">
-        <li><span class="step">1</span><div><b>Open the extensions page</b><span id="ext-step1">Type <code>chrome://extensions</code> in the address bar</span><span class="guide-browsers" id="ext-browsers"></span></div></li>
-        <li><span class="step">2</span><div><b>Turn on Developer mode</b><span>The switch is in the top-right corner of that page</span></div></li>
-        <li><span class="step">3</span><div><b>Click Load unpacked</b><span>A folder picker opens</span></div></li>
-        <li><span class="step">4</span><div><b>Choose SwiftDL's extension folder</b><span>The path is already copied, so paste it into the picker</span><span class="guide-path"><code id="ext-path">…</code><button type="button" class="sq-btn" id="ext-copy" title="Copy path"></button></span></div></li>
+        <li><span class="step">1</span><div><b data-i18n="browser.guideOpen">Open the extensions page</b><span id="ext-step1"></span><span class="guide-browsers" id="ext-browsers"></span></div></li>
+        <li><span class="step">2</span><div><b data-i18n="browser.guideDevMode">Turn on Developer mode</b><span data-i18n="browser.guideDevHint">The switch is in the top-right corner of that page</span></div></li>
+        <li><span class="step">3</span><div><b data-i18n="browser.guideLoad">Click Load unpacked</b><span id="ext-picker-hint" data-i18n="browser.guidePicker">A folder picker opens</span></div></li>
+        <li><span class="step">4</span><div><b data-i18n="browser.guideFolder">Choose SwiftDL's extension folder</b><span data-i18n="browser.guidePath">The path is already copied, so paste it into the picker</span><span class="guide-path"><code id="ext-path">…</code><button type="button" class="sq-btn" id="ext-copy" title="Copy path"></button></span></div></li>
       </ol>
-      <p class="guide-wait" id="ext-wait">Waiting for the extension to connect…</p>
-      <p class="guide-note">Use this folder rather than a downloaded copy: it stays in place while SwiftDL is installed and is refreshed when SwiftDL updates.</p>
-      <p class="guide-note"><b>Seeing two download windows?</b> Turn off “Ask where to save each file before downloading” in your browser's download settings. The browser asks before SwiftDL can take over.</p>
-      <p class="guide-note"><b>Firefox:</b> get it from <a href="#" id="ext-ff-store">Firefox Add-ons</a> instead.</p>
+      <p class="guide-wait" id="ext-wait" data-i18n="browser.waiting">Waiting for the extension to connect…</p>
+      <p class="guide-note" data-i18n="browser.folderNote">Use this folder rather than a downloaded copy: it stays in place while SwiftDL is installed and is refreshed when SwiftDL updates.</p>
+      <p class="guide-note"><b data-i18n="browser.doubleWindows">Seeing two download windows?</b><span data-i18n="browser.doubleHint"> Turn off “Ask where to save each file before downloading” in your browser's download settings. The browser asks before SwiftDL can take over.</span></p>
+      <p class="guide-note"><a href="#" id="ext-ff-store" data-i18n="browser.firefoxGuide">Firefox: get it from Firefox Add-ons instead.</a></p>
       <div class="confirm-foot">
-        <button value="close" class="btn">Done</button>
-        <button type="button" class="btn primary" id="ext-open">Open extension folder</button>
+        <button value="close" class="btn" data-i18n="browser.done">Done</button>
+        <button type="button" class="btn primary" id="ext-open" data-i18n="browser.openFolder">Open extension folder</button>
       </div>
     </form>
   </dialog>

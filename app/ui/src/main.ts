@@ -17,6 +17,18 @@ function applyLanguage(language?: string | null) {
     const key = el.dataset.i18n as MessageKey;
     el.textContent = t(key, el.dataset.ratio ? { ratio: el.dataset.ratio } : {});
   });
+  document.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder as MessageKey); });
+  document.querySelectorAll<HTMLElement>("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle as MessageKey); });
+  $("set-proxy").placeholder = t("settings.none");
+  $("set-debrid").placeholder = t("settings.notUsed");
+  $("set-bind").placeholder = t("settings.any");
+  $("set-api-secret").placeholder = t("settings.secretPlaceholder");
+  renderStartAt();
+  renderLimits();
+  apiHint();
+  renderBrowserPanel();
+  if ($("dlg-ext").open) renderExtensionGuide(guideBrowser);
+  if (state.version) $("version").textContent = t("about.version", { version: state.version });
   if (state.settings) render();
 }
 
@@ -80,6 +92,15 @@ const VIEWS: Record<string, View> = {
   active: { name: "nav.active", icon: "arrowDown", test: (i) => i.status !== "completed" && i.status !== "error" },
   completed: { name: "nav.completed", icon: "doneCircle", test: (i) => i.status === "completed" },
   failed: { name: "nav.failed", icon: "alert", test: (i) => i.status === "error" },
+};
+const localizedWhen = (ms: number | null | undefined) => {
+  if (!ms) return "";
+  const date = new Date(ms), now = new Date(), minutes = Math.round((now.getTime() - date.getTime()) / 60000);
+  if (minutes < 1) return t("time.justNow");
+  if (minutes < 60) return t("time.minutesAgo", { count: minutes });
+  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString(currentLanguage, { hour: "numeric", minute: "2-digit" });
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  return date.toDateString() === yesterday.toDateString() ? t("time.yesterday") : date.toLocaleDateString(currentLanguage, { month: "short", day: "numeric" });
 };
 const categoryName = (name: string) => `category.${name}` in messages.en ? t(`category.${name}` as MessageKey) : name;
 const byId = (id: number | null) => state.items.find((i) => i.id === id);
@@ -323,7 +344,7 @@ async function loadIntegration() {
   if (now?.lastSeen && now.lastSeen > before && (!before || $("dlg-ext").open)) {
     const who = now.browsers.filter((x) => x.lastSeen).sort((x, y) => (y.lastSeen || 0) - (x.lastSeen || 0))[0];
     if ($("dlg-ext").open) $("dlg-ext").close();
-    if (loadedOnce) toast(`Connected in ${who?.name || "your browser"}`, "ok");
+    if (loadedOnce) toast(t("browser.connectedToast", { browser: who?.name || t("browser.yourBrowser") }), "ok");
   }
   loadedOnce = true;
   renderOnboard();
@@ -351,24 +372,29 @@ function renderOnboard() {
 // One flow for every entry point: the banner, the empty state, the command
 // palette and each browser in Settings → Browser.
 const EXT_PAGE: Record<string, string> = { edge: "edge://extensions", brave: "brave://extensions", vivaldi: "vivaldi://extensions", firefox: "about:debugging" };
-let guidePoll = 0;
+let guidePoll = 0, guideBrowser: string | undefined;
+function renderExtensionGuide(browserId?: string) {
+  const b = installedBrowsers().find((x) => x.id === browserId);
+  const page = EXT_PAGE[browserId || ""] || "chrome://extensions";
+  const suffix = b ? t("browser.guideOpenSuffix", { browser: b.name }) : "";
+  $("ext-step1").textContent = t("browser.guideType", { page, suffix });
+  const choices = b ? [b] : installedBrowsers().filter((x) => x.id !== "firefox");
+  $("ext-browsers").innerHTML = choices.map((x) => `<button type="button" class="btn sm" data-open-ext="${x.id}"><img class="blogo sm" src="browsers/${x.id}.svg" alt="">${esc(t("browser.guideOpenIn", { browser: x.name }))}</button>`).join("");
+  $("ext-copy").title = t("browser.copyPath");
+  $("ext-picker-hint").textContent = t("browser.guidePicker");
+}
 async function openExtensionGuide(browserId?: string) {
   const i = state.integration;
   // Firefox has its listing on Firefox Add-ons; Chromium browsers wait for the Chrome Web Store.
   if (browserId === "firefox" || (i?.storeAvailable && browserId)) return openStore(browserId);
+  guideBrowser = browserId;
   const dir = await invoke("extension_dir").catch(() => null);
-  const ff = browserId === "firefox";
-  const path = (dir || "%LOCALAPPDATA%\\SwiftDL\\extension") + (ff ? "-firefox" : "");
+  const path = dir || "%LOCALAPPDATA%\\SwiftDL\\extension";
   $("ext-path").textContent = path;
   $("ext-path").title = path;
-  const b = installedBrowsers().find((x) => x.id === browserId);
-  $("ext-step1").innerHTML = ff
-    ? "Firefox: open <code>about:debugging</code>, choose This Firefox, then Load Temporary Add-on and pick <code>manifest.json</code> in the folder below"
-    : `Type <code>${EXT_PAGE[browserId || ""] || "chrome://extensions"}</code> in the address bar${b ? `, or open it in ${b.name}:` : ""}`;
-  const choices = b ? [b] : installedBrowsers().filter((x) => x.id !== "firefox");
-  $("ext-browsers").innerHTML = choices.map((x) => `<button type="button" class="btn sm" data-open-ext="${x.id}"><img class="blogo sm" src="browsers/${x.id}.svg" alt="">Open in ${x.name}</button>`).join("");
-  $("ext-wait").textContent = "Waiting for the extension to connect…";
+  renderExtensionGuide(browserId);
   if (!$("dlg-ext").open) $("dlg-ext").showModal();
+  const b = installedBrowsers().find((x) => x.id === browserId);
   if (b) openExtPage(b.id);
   // Check often while the guide is open, so it notices the connection at once.
   clearInterval(guidePoll);
@@ -378,13 +404,13 @@ async function openExtensionGuide(browserId?: string) {
   }, 1500);
 }
 async function openExtPage(id: string) {
-  copy($("ext-path").textContent || "", "Folder path copied, paste it into the picker");
+  copy($("ext-path").textContent || "", t("browser.copiedPicker"));
   try { await invoke("open_extensions_page", { browser: id }); }
   catch (e) { toast(esc(String(e)), "err"); }
 }
 $("ext-browsers").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-open-ext]"); if (b) openExtPage(b.dataset.openExt!); });
 $("ext-copy").innerHTML = icon("copy");
-$("ext-copy").onclick = () => copy($("ext-path").textContent || "", "Folder path copied");
+$("ext-copy").onclick = () => copy($("ext-path").textContent || "", t("browser.copied"));
 $("ext-open").onclick = () => call("open_extension_folder");
 $("ext-ff-store").onclick = (e) => { e.preventDefault(); openStore("firefox"); };
 $("onboard").addEventListener("click", async (e) => {
@@ -398,27 +424,27 @@ $("onboard").addEventListener("click", async (e) => {
 });
 async function openStore(browser: string) {
   await call("open_store", { browser });
-  toast(browser === "firefox" ? "Opened Firefox Add-ons. Click “Add to Firefox” there." : "Opened the extension page. Click “Add to browser” there.", "ok");
+  toast(t(browser === "firefox" ? "browser.firefoxToast" : "browser.storeToast"), "ok");
 }
 function renderBrowserPanel() {
   const i = state.integration;
   if (!i) return;
   const store = i.storeAvailable;
-  const hint = "Click Add next to a browser below";
+  const hint = t("browser.hint");
   const connected = i.browsers.filter((b) => b.lastSeen).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
   const logo = (b: BrowserStatus, cls = "") => `<img class="blogo ${cls}" src="browsers/${b.id}.svg" alt="" width="28" height="28">`;
   $("ext-status").innerHTML = connected.length
-    ? `${logo(connected[0])}<div class="sr-text"><b>Connected in ${connected.map((b) => b.name).join(", ").replace(/, ([^,]*)$/, " and $1")}</b><span>Last active ${when(connected[0].lastSeen).toLowerCase()}</span></div>`
-    : `<div class="sr-text"><b>Not connected yet</b><span>${hint}</span></div>`;
+    ? `${logo(connected[0])}<div class="sr-text"><b>${esc(t("browser.connected", { browser: connected.map((b) => b.name).join(currentLanguage === "zh-CN" ? "、" : ", ") }))}</b><span>${esc(t("browser.lastActive", { time: localizedWhen(connected[0].lastSeen) }))}</span></div>`
+    : `<div class="sr-text"><b>${esc(t("browser.notConnected"))}</b><span>${esc(hint)}</span></div>`;
   const rank = (b: BrowserStatus) => (b.lastSeen ? 2 : b.installed ? 1 : 0);
   $("browser-list").innerHTML = [...i.browsers].sort((a, b) => rank(b) - rank(a)).map((b) => {
-    const sub = b.lastSeen ? `Connected · last active ${when(b.lastSeen).toLowerCase()}`
-      : !b.installed ? "Not installed"
-      : store && b.autoOffer ? "Installed · asks to enable the extension on next start" : "Installed";
+    const sub = b.lastSeen ? `${t("browser.connectedNow")} · ${t("browser.lastActive", { time: localizedWhen(b.lastSeen) })}`
+      : !b.installed ? t("browser.notInstalled")
+      : store && b.autoOffer ? t("browser.autoOffer") : t("browser.installed");
     return `<div class="set-row">
       ${logo(b, b.installed || b.lastSeen ? "" : "off")}
       <div class="sr-text"><b>${b.name}</b><span>${sub}</span></div>
-      ${!b.lastSeen && b.installed ? `<button type="button" class="btn sm" data-add="${b.id}">Add to ${b.name}</button>` : ""}</div>`;
+      ${!b.lastSeen && b.installed ? `<button type="button" class="btn sm" data-add="${b.id}">${esc(t("browser.add", { browser: b.name }))}</button>` : ""}</div>`;
   }).join("");
   $("ext-saveas").hidden = !connected.length;
   // The automatic offer only works once the extension is on the store.
@@ -990,7 +1016,7 @@ let setScale = 100, setDebridProvider = "realdebrid", setVideoDef = "ask";
 function renderVideoDef() { $("set-videodef").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setVideoDef)); }
 $("set-videodef").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setVideoDef = b.dataset.v!; renderVideoDef(); } });
 // The local API needs a secret: make one when it is turned on without one.
-const apiHint = () => { $("set-api-hint").textContent = `Web remote: http://127.0.0.1:${$("set-api-port").value || 6800}   ·   For tools: /jsonrpc`; };
+const apiHint = () => { $("set-api-hint").textContent = t("settings.apiEndpoints", { port: $("set-api-port").value || 6800 }); };
 $("set-api").addEventListener("change", () => {
   if ($("set-api").checked && !$("set-api-secret").value.trim()) {
     $("set-api-secret").value = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1024,7 +1050,7 @@ function nextTime(hhmm: string): number {
 function renderStartAt() {
   const on = setStartAt > Date.now();
   $("set-startat").value = on ? new Date(setStartAt).toTimeString().slice(0, 5) : "";
-  $("set-startat-hint").textContent = on ? `Downloads wait until ${new Date(setStartAt).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` : "Downloads wait until this time, once";
+  $("set-startat-hint").textContent = on ? t("settings.startAtWait", { time: new Date(setStartAt).toLocaleString(currentLanguage, { weekday: "short", hour: "2-digit", minute: "2-digit" }) }) : t("settings.startAtHint");
 }
 $("set-startat").addEventListener("change", () => { setStartAt = $("set-startat").value ? nextTime($("set-startat").value) : 0; renderStartAt(); });
 $("set-startat-clear").addEventListener("click", () => { setStartAt = 0; renderStartAt(); });
@@ -1092,7 +1118,7 @@ function openSettings(tab = "general") {
   $("dlg-settings").showModal();
 }
 function renderLimits() {
-  $("set-limits").innerHTML = LIMITS.map((k) => `<button type="button" data-k="${k}" class="${k === setLimitKib ? "on" : ""}">${k ? bytes(k * 1024) + "/s" : "Off"}</button>`).join("");
+  $("set-limits").innerHTML = LIMITS.map((k) => `<button type="button" data-k="${k}" class="${k === setLimitKib ? "on" : ""}">${k ? bytes(k * 1024) + "/s" : t("action.off")}</button>`).join("");
   const c = $("set-limit-custom");
   if (document.activeElement !== c) c.value = LIMITS.includes(setLimitKib) ? "" : String(setLimitKib);
 }
