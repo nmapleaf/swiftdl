@@ -1,7 +1,10 @@
 # Push a tag like v0.2.0 to build installers for every platform and attach
 # them, plus the browser extension, to a draft GitHub release whose notes
 # come from CHANGELOG.md. Review the draft on GitHub, then publish it.
-# To rebuild an existing tag, run this workflow by hand and give the tag.
+# To rebuild the draft for an existing tag, run this workflow by hand and
+# give the tag. Published releases are rejected. Enable GitHub's immutable
+# releases to prevent asset changes if the draft is published while a build
+# is running. Never publish a draft until the entire workflow has succeeded.
 name: Release
 
 on:
@@ -16,6 +19,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
@@ -25,34 +32,104 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       id: ${{ steps.release.outputs.id }}
+      draft: true
+      commit: ${{ steps.release-tag.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - name: Release notes from CHANGELOG.md
+      - name: Resolve the release tag to its commit
+        id: release-tag
         run: |
+          set -euo pipefail
+          mapfile -t refs < <(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | cut -f1)
+          commit="${refs[1]:-${refs[0]}}"
+          test -n "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.release-tag.outputs.commit }}
+      - name: Validate the tag and prepare release notes
+        run: |
+          set -euo pipefail
+          # The tag version is copied into Chrome's manifest and Windows MSI.
+          # Chrome permits at most 65535 per component; MSI limits its first
+          # two components to 255 and the third to 65535.
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo "::error::Tag must be a stable v-prefixed semantic version (e.g. v0.2.0), with each component at most 65535; prerelease/build suffixes are not supported: $TAG"
+            exit 1
+          fi
           version="${TAG#v}"
-          awk -v head="## [$version]" '
-            index($0, head) == 1 { on = 1; next }
+          IFS=. read -r major minor patch <<< "$version"
+          if ((10#$major == 0 && 10#$minor == 0 && 10#$patch == 0)); then
+            echo "::error::Chrome does not allow version 0.0.0"
+            exit 1
+          fi
+          if ((10#$major > 255 || 10#$minor > 255)); then
+            echo "::error::Windows MSI major and minor version components must be at most 255: $version"
+            exit 1
+          fi
+          if ((10#$patch > 65535)); then
+            echo "::error::The patch version component must be at most 65535: $version"
+            exit 1
+          fi
+          for file in app/src-tauri/tauri.conf.json extension/manifest.json; do
+            actual=$(jq -er '.version' "$file")
+            if [[ "$actual" != "$version" ]]; then
+              echo "::error::$file has version $actual, but the tag is $TAG"
+              exit 1
+            fi
+          done
+          cargo_version=$(awk -F '"' '/^version = "/ { print $2; exit }' Cargo.toml)
+          if [[ "$cargo_version" != "$version" ]]; then
+            echo "::error::Cargo.toml has version $cargo_version, but the tag is $TAG"
+            exit 1
+          fi
+          if ! awk -v head="## [$version]" '
+            index($0, head) == 1 && (length($0) == length(head) || substr($0, length(head) + 1, 1) == " ") {
+              found = 1; on = 1; next
+            }
             on && index($0, "## [") == 1 { exit }
             on { print }
-          ' CHANGELOG.md > notes.md
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::The CHANGELOG.md section for $version is empty"
+            exit 1
+          fi
           cat >> notes.md <<'EOF'
 
           ### Install
-          - **Windows:** `SwiftDL_*_x64-setup.exe` (no admin rights needed)
-          - **macOS:** `SwiftDL_*_universal.dmg`
+          - **Windows:** `SwiftDL_*_x64-setup.exe` or `SwiftDL_*_arm64_installer.exe` (no admin rights needed)
+          - **macOS:** `SwiftDL_*_universal.dmg`. This build is ad-hoc signed and not notarized; macOS may require approval in System Settings > Privacy & Security.
           - **Linux:** `.AppImage`, `.deb` or `.rpm`
           - **Browser extension:** included with the app. Open SwiftDL and click *Add the extension* for a short guide (Chrome, Edge, Brave, Vivaldi and Firefox). `swiftdl-extension.zip` (Chromium browsers) and `swiftdl-firefox.xpi` (Firefox) have the same files.
           EOF
-      - name: Create draft release
+      - name: Create or reuse the release
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Take the id from the create response; listing releases right
-          # after creating one can miss the new draft.
-          id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases"             -f tag_name="$TAG" -f name="SwiftDL $TAG" -F draft=true -F body=@notes.md --jq .id)
+          set -euo pipefail
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$TAG\") | [.id, .draft] | @tsv")
+          if [[ -n "$existing" ]]; then
+            IFS=$'\t' read -r id draft <<< "$existing"
+            if [[ "$draft" != true ]]; then
+              echo "::error::Release $TAG is already published; refusing to replace its assets"
+              exit 1
+            fi
+          else
+            # Take the id from the create response; listing releases right
+            # after creating one can miss the new draft.
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" -f name="SwiftDL $TAG" -F draft=true \
+              -F body=@notes.md --jq .id)
+            draft=true
+          fi
           test -n "$id"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
@@ -65,25 +142,22 @@ jobs:
           - platform: windows-latest
             args: ""
           - platform: macos-latest
-            args: "--target universal-apple-darwin"
+            args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
           - platform: ubuntu-22.04
-            args: ""
+            args: --bundles appimage,deb,rpm
           - platform: windows-11-arm
             args: ""
-            experimental: true
     runs-on: ${{ matrix.platform }}
-    # The ARM64 Windows build is new: if it fails, the release still goes out.
-    continue-on-error: ${{ matrix.experimental == true }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.create-release.outputs.commit }}
 
       - name: Linux build dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -91,7 +165,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -101,47 +175,179 @@ jobs:
         working-directory: app
         run: npm ci && npm run build
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Verify the tag still identifies this build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
+
+      - name: Confirm the release tag and draft status
+        if: matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.create-release.outputs.id }}" --jq '[.tag_name, .draft] | @tsv')
+          test "$release" = "$TAG"$'\t'true
+
+      - name: Build and upload with tauri-action
+        if: matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-22.04'
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: app/src-tauri
           tauriScript: npx --yes @tauri-apps/cli@2
           releaseId: ${{ needs.create-release.outputs.id }}
+          tagName: ${{ env.TAG }}
+          releaseDraft: ${{ needs.create-release.outputs.draft }}
           args: ${{ matrix.args }}
+
+      - name: Package the extensions on Linux
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y zip
+          test "$(jq -er '.manifest_version' extension/manifest.json)" = 3
+          test "$(jq -er '.background.service_worker' extension/manifest.json)" = background.js
+          test -s extension/background.js
+          test -s extension/content.js
+          (cd extension && zip -X -r ../swiftdl-extension.zip .)
+          unzip -tq swiftdl-extension.zip
+          test "$(unzip -Z1 swiftdl-extension.zip | sed '/\/$/d' | sort)" = "$(cd extension && find . -type f -printf '%P\n' | sort)"
+          # The Tauri build's build.rs generates this directory with Firefox's
+          # manifest, so packaging uses the exact copy bundled into the app.
+          firefox=app/src-tauri/gen/extension-firefox
+          test -s "$firefox/manifest.json"
+          test "$(jq -er '.background.scripts[0]' "$firefox/manifest.json")" = background.js
+          (cd "$firefox" && zip -X -r "$OLDPWD/swiftdl-firefox.xpi" .)
+          unzip -tq swiftdl-firefox.xpi
+          diff -u <(cd "$firefox" && find . -type f ! -name manifest.json -exec sha256sum {} + | sort -k2) \
+            <(cd extension && find . -type f ! -name manifest.json -exec sha256sum {} + | sort -k2)
+      - name: Verify the tag still identifies this build before extension upload
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
+      - name: Upload the extension archives
+        if: matrix.platform == 'ubuntu-22.04'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.create-release.outputs.id }}" --jq '[.tag_name, .draft] | @tsv')
+          test "$release" = "$TAG"$'\t'true
+          gh release upload "$TAG" swiftdl-extension.zip swiftdl-firefox.xpi --clobber
+
+      # Windows uses the same Tauri CLI invoked by tauri-action. Its ARM64
+      # installer is renamed locally before upload: older x64 updaters may
+      # select any public asset ending in "-setup.exe" and cannot run ARM64.
+      - name: Build the Windows installers
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
+        shell: bash
+        working-directory: app/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: Validate and rename the Windows installers
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.platform }}" == windows-11-arm ]]; then
+            arch=arm64
+          else
+            arch=x64
+          fi
+          version="${TAG#v}"
+          bundle=target/release/bundle
+          installers=()
+          mapfile -t nsis < <(find "$bundle/nsis" -maxdepth 1 -type f -name "*_${version}_${arch}-setup.exe" -printf '%f\n')
+          if [[ ${#nsis[@]} -ne 1 ]]; then
+            echo "::error::Expected one $arch NSIS installer, found ${#nsis[@]}"
+            exit 1
+          fi
+          installer="$bundle/nsis/${nsis[0]}"
+          if [[ "$arch" == arm64 ]]; then
+            renamed="${installer%-setup.exe}_installer.exe"
+            mv -- "$installer" "$renamed"
+            installer="$renamed"
+          fi
+          installers+=("$installer")
+          mapfile -t msi < <(find "$bundle/msi" -maxdepth 1 -type f -name "*_${version}_${arch}_*.msi" -print)
+          if [[ ${#msi[@]} -eq 0 ]]; then
+            echo "::error::No $arch MSI installer found"
+            exit 1
+          fi
+          installers+=("${msi[@]}")
+          printf '%s\n' "${installers[@]}"
+          printf '%s\n' "${installers[@]}" > windows-installers.txt
 
       # Apps already installed pick their Windows installer as the first file ending
       # in "-setup.exe", so the ARM64 one must not end that way: an x64 PC given it
       # sees "This app can't run on your PC".
-      - name: Rename the ARM64 installer
-        if: matrix.platform == 'windows-11-arm'
+      - name: Verify the tag still identifies this build before Windows upload
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # macOS provides Bash 3.2, so use scalar output rather than mapfile.
+          # Prefer an annotated tag's peeled commit, falling back to a
+          # lightweight tag's SHA. Assignment preserves pipefail's status.
+          commit=$(git ls-remote --exit-code --tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v tag="$TAG" '
+              $2 == "refs/tags/" tag "^{}" { peeled = $1 }
+              $2 == "refs/tags/" tag { direct = $1 }
+              END { if (peeled) print peeled; else if (direct) print direct }')
+          if [[ -z "$commit" || "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::$TAG moved after this build started; refusing to mix artifacts from different commits"
+            exit 1
+          fi
+      - name: Upload the Windows installers
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'windows-11-arm'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.create-release.outputs.id }}/assets" --paginate \
-            --jq '.[] | select(.name | endswith("_arm64-setup.exe")) | "\(.id) \(.name)"' | while read -r id name; do
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$id" -f name="${name%-setup.exe}_installer.exe"
-          done
-
-  extension:
-    needs: create-release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - name: Zip and attach the extension
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          (cd extension && zip -r ../swiftdl-extension.zip .)
-          # The Firefox add-on: the same files with Firefox's manifest
-          # (keep in step with app/src-tauri/build.rs).
-          cp -r extension firefox
-          jq 'del(.key) | .background = {scripts: ["background.js"]}
-              | .browser_specific_settings = {gecko: {id: "swiftdl@harshhh.me", strict_min_version: "140.0",
-                  data_collection_permissions: {required: ["none"]}}}' \
-            extension/manifest.json > firefox/manifest.json
-          (cd firefox && zip -r ../swiftdl-firefox.xpi .)
-          gh release upload "$TAG" swiftdl-extension.zip swiftdl-firefox.xpi --clobber
+          set -euo pipefail
+          mapfile -t installers < windows-installers.txt
+          if [[ "${{ matrix.platform }}" == windows-11-arm ]]; then
+            [[ "$(basename -- "${installers[0]}")" == *_arm64_installer.exe ]]
+          fi
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.create-release.outputs.id }}" --jq '[.tag_name, .draft] | @tsv')
+          test "$release" = "$TAG"$'\t'true
+          if [[ "${{ matrix.platform }}" == windows-11-arm ]]; then
+            # --paginate runs --jq for every page; any match, including one
+            # after a clean first page, must make this variable non-empty.
+            legacy=$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.create-release.outputs.id }}/assets" --paginate \
+              --jq '.[] | select(.name | endswith("_arm64-setup.exe")) | .id')
+            if [[ -n "$legacy" ]]; then
+              echo "::error::Draft contains a legacy ARM64 -setup.exe asset; remove it before rerunning"
+              exit 1
+            fi
+          fi
+          gh release upload "$TAG" "${installers[@]}" --clobber
