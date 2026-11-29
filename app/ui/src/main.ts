@@ -789,8 +789,11 @@ function renderPalette() {
   $("pal-list").querySelector(".pal-item.on")?.scrollIntoView({ block: "nearest" });
   if (focused !== undefined) {
     const command = selectable().find((item) => item.id === focused);
-    if (command) $("pal-list").querySelector<HTMLButtonElement>(`[data-command="${command.id}"]`)?.focus();
-    else $("pal-q").focus();
+    if (command) {
+      pal.sel = selectable().indexOf(command);
+      $("pal-list").querySelectorAll(".pal-item").forEach((item) => item.classList.toggle("on", (item as HTMLElement).dataset.command === command.id));
+      $("pal-list").querySelector<HTMLButtonElement>(`[data-command="${command.id}"]`)?.focus();
+    } else $("pal-q").focus();
   }
 }
 function openPalette() {
