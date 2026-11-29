@@ -742,7 +742,7 @@ document.addEventListener("drop", (e) => {
 });
 
 // ---------- command palette ----------
-interface PalItem { label: string; icon?: string; type?: string; status?: Item; sub?: string; keys?: string[]; run: () => void }
+interface PalItem { id: string; label: string; icon?: string; type?: string; status?: Item; sub?: string; keys?: string[]; run: () => void }
 type PalLine = PalItem | { title: string };
 type MenuSpec = { above: boolean } & ({ kind: "item"; item: Item } | { kind: "many"; items: Item[] } | { kind: "limit" });
 type MenuKind = MenuSpec & { x: number; y: number };
@@ -754,19 +754,19 @@ function paletteItems(q: string): PalLine[] {
   const match = (s: string) => !q || s.toLowerCase().includes(q);
   const out: PalLine[] = [];
   const actions: PalItem[] = [
-    { icon: "plus", label: t("download.title"), keys: ["Ctrl", "N"], run: () => openComposer() },
-    { icon: "pause", label: t("palette.pauseAll"), run: () => pause(state.items.filter(isActive).map((i) => i.id)) },
-    { icon: "play", label: t("palette.resumeAll"), run: () => resume(state.items.filter((i) => i.status === "paused" || i.status === "error").map((i) => i.id)) },
-    ...LIMITS.map((k): PalItem => ({ icon: "gauge", label: k ? t("palette.limit", { speed: `${bytes(k * 1024)}/s` }) : t("palette.noLimit"), run: () => setLimit(k) })),
-    { icon: "settings", label: t("command.openSettings"), keys: ["Ctrl", ","], run: () => openSettings() },
-    { icon: "globe", label: t("palette.browser"), run: () => openExtensionGuide() },
+    { id: "add", icon: "plus", label: t("download.title"), keys: ["Ctrl", "N"], run: () => openComposer() },
+    { id: "pause", icon: "pause", label: t("palette.pauseAll"), run: () => pause(state.items.filter(isActive).map((i) => i.id)) },
+    { id: "resume", icon: "play", label: t("palette.resumeAll"), run: () => resume(state.items.filter((i) => i.status === "paused" || i.status === "error").map((i) => i.id)) },
+    ...LIMITS.map((k): PalItem => ({ id: `limit-${k}`, icon: "gauge", label: k ? t("palette.limit", { speed: `${bytes(k * 1024)}/s` }) : t("palette.noLimit"), run: () => setLimit(k) })),
+    { id: "settings", icon: "settings", label: t("command.openSettings"), keys: ["Ctrl", ","], run: () => openSettings() },
+    { id: "browser", icon: "globe", label: t("palette.browser"), run: () => openExtensionGuide() },
   ].filter((a) => match(a.label));
   const views: PalItem[] = [
-    ...Object.entries(VIEWS).map(([k, v]): PalItem => ({ icon: v.icon, label: t("palette.goTo", { view: t(v.name) }), run: () => { state.view = k; render(); } })),
-    ...Object.keys(CATS).map((c): PalItem => ({ type: c, label: t("palette.goTo", { view: categoryName(c) }), run: () => { state.view = c; render(); } })),
+    ...Object.entries(VIEWS).map(([k, v]): PalItem => ({ id: `view-${k}`, icon: v.icon, label: t("palette.goTo", { view: t(v.name) }), run: () => { state.view = k; render(); } })),
+    ...Object.keys(CATS).map((c): PalItem => ({ id: `category-${c}`, type: c, label: t("palette.goTo", { view: categoryName(c) }), run: () => { state.view = c; render(); } })),
   ].filter((a) => match(a.label));
   const dls = state.items.filter((i) => q && (i.filename.toLowerCase().includes(q) || i.url.toLowerCase().includes(q))).slice(0, 8)
-    .map((i): PalItem => ({ status: i, label: i.filename, sub: t(STATUS[i.status]), run: () => { state.view = "all"; select(i.id); } }));
+    .map((i): PalItem => ({ id: `download-${i.id}`, status: i, label: i.filename, sub: t(STATUS[i.status]), run: () => { state.view = "all"; select(i.id); } }));
   if (dls.length) out.push({ title: t("palette.downloads") }, ...dls);
   if (actions.length) out.push({ title: t("palette.actions") }, ...actions);
   if (views.length && q) out.push({ title: t("palette.navigation") }, ...views);
@@ -774,7 +774,7 @@ function paletteItems(q: string): PalLine[] {
   return out;
 }
 function renderPalette() {
-  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.n : undefined;
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.command : undefined;
   const q = $("pal-q").value;
   pal.items = paletteItems(q);
   const sel = selectable();
@@ -784,10 +784,14 @@ function renderPalette() {
     if ("title" in i) return `<div class="pal-sec">${i.title}</div>`;
     n++;
     const ic = i.status ? statusIcon(i.status) : i.type ? typeIcon(i.type) : icon(i.icon || "file");
-    return `<button class="pal-item ${n === pal.sel ? "on" : ""}" data-n="${n}"><span class="pi-ic">${ic}</span><span class="pi-label">${esc(i.label)}${i.sub ? `<span class="pi-sub">${i.sub}</span>` : ""}</span>${i.keys ? `<span class="pi-right">${i.keys.map((k) => `<kbd>${k}</kbd>`).join("")}</span>` : ""}</button>`;
+    return `<button class="pal-item ${n === pal.sel ? "on" : ""}" data-n="${n}" data-command="${i.id}"><span class="pi-ic">${ic}</span><span class="pi-label">${esc(i.label)}${i.sub ? `<span class="pi-sub">${i.sub}</span>` : ""}</span>${i.keys ? `<span class="pi-right">${i.keys.map((k) => `<kbd>${k}</kbd>`).join("")}</span>` : ""}</button>`;
   }).join("") : `<div class="pal-empty">${esc(t("palette.noResults", { query: q }))}</div>`;
   $("pal-list").querySelector(".pal-item.on")?.scrollIntoView({ block: "nearest" });
-  if (focused !== undefined) $("pal-list").querySelector<HTMLButtonElement>(`button[data-n="${focused}"]`)?.focus();
+  if (focused !== undefined) {
+    const command = selectable().find((item) => item.id === focused);
+    if (command) $("pal-list").querySelector<HTMLButtonElement>(`[data-command="${command.id}"]`)?.focus();
+    else $("pal-q").focus();
+  }
 }
 function openPalette() {
   pal.sel = 0;
