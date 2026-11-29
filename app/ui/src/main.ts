@@ -931,10 +931,10 @@ function renderPlaylistRows() {
 }
 function renderPlaylistControls() {
   $("pl-chips").querySelectorAll<HTMLElement>("[data-m]").forEach((c) => c.classList.toggle("on", c.dataset.m === pl.mode));
-  const n = pl.picked.size;
+  const n = pl.items.filter((e) => pl.picked.has(e.url)).length;
   $("pl-go").disabled = !n;
   $("pl-go").textContent = n ? countText("playlist.downloadCount", n) : t("common.download");
-  $("pl-all").textContent = t(pl.items.length && pl.picked.size === pl.items.length ? "common.selectNone" : "common.selectAll");
+  $("pl-all").textContent = t(pl.items.length && n === pl.items.length ? "common.selectNone" : "common.selectAll");
 }
 function renderPlaylist() { renderPlaylistRows(); renderPlaylistControls(); }
 function renderPlaylistState() {
@@ -963,7 +963,7 @@ async function openPlaylist(url: string) {
 $("pl-x").onclick = () => $("dlg-playlist").close();
 $("dlg-playlist").addEventListener("close", () => cancelPlaylistRequest(pl, $("dlg-playlist").open));
 $("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
-$("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
+$("pl-all").onclick = () => { const all = pl.items.every((e) => pl.picked.has(e.url)); pl.picked = all ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {
   const entries = pl.items.filter((e) => pl.picked.has(e.url)).map((e) => ({ url: e.url, title: e.title }));
   const n = await invoke("add_playlist", { entries, mode: pl.mode }).catch(() => 0);
