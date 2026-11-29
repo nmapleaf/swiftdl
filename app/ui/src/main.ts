@@ -5,7 +5,7 @@ import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar } from "./util";
-import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
+import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, isCurrentRequest, type MessageKey } from "./i18n";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
@@ -915,7 +915,7 @@ async function probe() {
 }
 // ---------- playlists ----------
 type PlEntry = { url: string; title: string; duration: number | null };
-const pl = { items: [] as PlEntry[], picked: new Set<string>(), mode: "high", loading: false, error: "" };
+const pl = { items: [] as PlEntry[], picked: new Set<string>(), mode: "high", loading: false, error: "", seq: 0 };
 const length = (s: number | null) => (s ? (s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}` : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`) : "");
 function renderPlaylistRows() {
   $("pl-list").innerHTML = pl.items.map((f) => `<label class="grab-row"><input type="checkbox" data-u="${esc(f.url)}"${pl.picked.has(f.url) ? " checked" : ""}><span class="gn" title="${esc(f.title)}">${esc(f.title)}</span><span class="gh">${length(f.duration)}</span></label>`).join("");
@@ -933,20 +933,25 @@ function renderPlaylistState() {
   $("pl-state").textContent = pl.loading ? t("playlist.loading") : pl.error ? t("playlist.error", { error: pl.error }) : t("playlist.count", { count: pl.items.length });
 }
 async function openPlaylist(url: string) {
+  const seq = ++pl.seq;
   pl.items = []; pl.picked.clear(); pl.mode = "high"; pl.loading = true; pl.error = "";
   $("pl-title").textContent = "";
-  $("pl-state").textContent = t("playlist.loading");
-  renderPlaylist();
+  renderPlaylistState(); renderPlaylist();
   $("dlg-playlist").showModal();
   try {
     const info = await invoke("probe_playlist", { url });
-    pl.loading = false;
+    if (!isCurrentRequest(seq, pl.seq)) return;
+    pl.loading = false; pl.error = "";
     pl.items = info.entries; pl.picked = new Set(info.entries.map((e) => e.url));
     $("pl-title").textContent = info.title;
     renderPlaylistState(); renderPlaylist();
-  } catch (e) { pl.loading = false; pl.error = String(e); renderPlaylistState(); }
+  } catch (e) {
+    if (!isCurrentRequest(seq, pl.seq)) return;
+    pl.loading = false; pl.error = String(e); renderPlaylistState();
+  }
 }
 $("pl-x").onclick = () => $("dlg-playlist").close();
+$("dlg-playlist").addEventListener("close", () => { pl.seq++; pl.loading = false; });
 $("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
 $("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, messages, draftLanguage, unchangedDraft, pluralKey, type MessageKey } from "./i18n.js";
+import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, messages, draftLanguage, unchangedDraft, pluralKey, isCurrentRequest, type MessageKey } from "./i18n.js";
 
 test("English is the default and unknown or legacy values fall back safely", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -117,6 +117,18 @@ test("English count messages retain singular and plural forms", () => {
   assert.equal(translate("en", pluralKey("grab.downloadCount", 2), { count: 2 }), "Download 2 files");
   assert.equal(translate("en", "delete.manyLiveText", { live: 1, count: 3 }), "1 still running or waiting will stop and their partial data will be deleted. The rest will be removed from SwiftDL.");
   assert.equal(translate("zh-CN", "delete.manyLiveText", { live: 1, count: 3 }), "1 个仍在运行或等待的下载将停止，其已下载的未完成数据将被删除。其余下载将从 SwiftDL 中移除。");
+});
+
+test("stale playlist completions cannot overwrite a newer request", () => {
+  const state = { seq: 1, title: "B", count: 1, error: "" };
+  const previousRequest = 1;
+  state.seq++; // Closing A and opening B invalidates A's pending promise.
+  if (isCurrentRequest(previousRequest, state.seq)) {
+    state.error = "A failed";
+  }
+  assert.equal(state.error, "");
+  assert.equal(state.title, "B");
+  assert.equal(state.count, 1);
 });
 
 test("catalog placeholders are identical in English and Chinese", () => {
