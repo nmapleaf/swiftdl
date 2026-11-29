@@ -41,11 +41,10 @@ test("a late close event cannot cancel a probe after the dialog reopened", async
   const a = deferred<Playlist>(), b = deferred<Playlist>();
   let title = "";
   const first = load(state, a.promise, (info) => { title = info.title; });
-  // Real close handler: if (!dialog.open) cancelPlaylistRequest(state).
-  const close = (open: boolean) => { if (!open) cancelPlaylistRequest(state); };
-  close(false);
+  // Same guard invoked by the actual dialog's close event listener.
+  cancelPlaylistRequest(state, false);
   const second = load(state, b.promise, (info) => { title = info.title; });
-  close(true); // queued close from A; B has already reopened the dialog.
+  cancelPlaylistRequest(state, true); // queued close from A; B reopened the dialog.
   b.resolve({ title: "B", entries: ["B video"] });
   await second;
   assert.equal(title, "B");

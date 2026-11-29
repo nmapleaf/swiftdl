@@ -25,7 +25,9 @@ export function finishPlaylistRequest<T>(state: PlaylistRequestState, seq: numbe
   return undefined;
 }
 
-export function cancelPlaylistRequest(state: PlaylistRequestState): void {
+export function cancelPlaylistRequest(state: PlaylistRequestState, dialogOpen = false): void {
+  // A queued close event may arrive after another probe reopened the dialog.
+  if (dialogOpen) return;
   state.seq++;
   state.loading = false;
 }

@@ -954,10 +954,7 @@ async function openPlaylist(url: string) {
   }
 }
 $("pl-x").onclick = () => $("dlg-playlist").close();
-$("dlg-playlist").addEventListener("close", () => {
-  // A close event can be delivered after a new probe has reopened the dialog.
-  if (!$("dlg-playlist").open) cancelPlaylistRequest(pl);
-});
+$("dlg-playlist").addEventListener("close", () => cancelPlaylistRequest(pl, $("dlg-playlist").open));
 $("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
 $("pl-all").onclick = () => { pl.picked = pl.picked.size === pl.items.length ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {
