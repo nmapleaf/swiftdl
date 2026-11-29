@@ -46,6 +46,50 @@ test("settings events update only untouched scheduled actions", () => {
   assert.equal(unchangedDraft(1234, 1234, 0, true), 0);
 });
 
+test("secondary settings and Browser installation have matching English and Chinese messages", () => {
+  const keys = ["settings.connections", "settings.speedLimit", "settings.startAt", "browser.guideTitle", "browser.firefoxGuide", "browser.debugLog"] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.equal(translate("zh-CN", "browser.connected", { browser: "Brave" }), "已连接到 Brave");
+  assert.equal(translate("zh-CN", "about.version", { version: "0.5.2" }), "版本 0.5.2");
+  assert.equal(translate("en", "about.version", { version: "0.5.2" }), "Version 0.5.2");
+  assert.equal(translate("en", "settings.startAtWait", { time: "Mon 02:00" }), "Downloads wait until Mon 02:00");
+  assert.equal(translate("zh-CN", "settings.apiEndpoints", { port: 6800 }), "网页远程控制：http://127.0.0.1:6800 · 工具接口：/jsonrpc");
+  assert.equal(translate("en", "settings.apiEndpoints", { port: 6800 }), "Web remote: http://127.0.0.1:6800 · For tools: /jsonrpc");
+  assert.equal(translate("zh-CN", "download.mirrorsPlaceholder"), "可选：同一文件的其他链接");
+  assert.equal(translate("zh-CN", "download.sumPlaceholder"), "可选：粘贴以校验文件");
+  assert.ok(translate("zh-CN", "download.mirrorsTitle").includes("同一文件"));
+});
+
+test("download confirmation, media, torrent and progress messages retain dynamic data", () => {
+  assert.equal(translate("zh-CN", "download.resumable", { count: 8 }), "支持续传 · 最多 8 个连接");
+  assert.equal(translate("zh-CN", "download.filesSelected", { selected: 2, total: 5, size: "3 MB" }), "已选 2 / 5 个文件 · 3 MB");
+  assert.equal(translate("zh-CN", "download.reachFile", { error: "HTTP 503" }), "无法访问该文件：HTTP 503");
+  assert.equal(translate("en", "progress.cancelConfirm"), "Cancel download?");
+  assert.equal(translate("zh-CN", "progress.cancelConfirm"), "取消此下载？");
+  const keys = ["download.title", "download.gettingVideo", "download.findingPeers", "progress.complete", "progress.showDetails"] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+});
+
+test("catalog placeholders are identical in English and Chinese", () => {
+  const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of Object.keys(messages.en) as MessageKey[]) {
+    assert.deepEqual(placeholders(messages["zh-CN"][key]), placeholders(messages.en[key]), key);
+  }
+});
+
+test("relative time and language-scoped dates differ between English and Chinese", () => {
+  assert.equal(translate("en", "time.minutesAgo", { count: 5 }), "5m ago");
+  assert.equal(translate("zh-CN", "time.minutesAgo", { count: 5 }), "5 分钟前");
+  assert.equal(translate("zh-CN", "time.justNow"), "刚刚");
+  assert.equal(translate("zh-CN", "time.yesterday"), "昨天");
+});
+
 test("the English source is nonempty and complete for every supported language", () => {
   for (const { id } of LANGUAGES) for (const key of Object.keys(messages.en) as MessageKey[]) {
     assert.ok(messages[id][key].length > 0, `${id}: ${key}`);
