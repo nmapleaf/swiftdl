@@ -965,9 +965,11 @@ $("dlg-playlist").addEventListener("close", () => cancelPlaylistRequest(pl, $("d
 $("pl-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-m]"); if (b) { pl.mode = b.dataset.m!; renderPlaylistControls(); } });
 $("pl-all").onclick = () => { const all = pl.items.every((e) => pl.picked.has(e.url)); pl.picked = all ? new Set() : new Set(pl.items.map((e) => e.url)); renderPlaylistRows(); renderPlaylistControls(); };
 $("pl-go").onclick = async () => {
+  const seq = pl.seq;
   const entries = pl.items.filter((e) => pl.picked.has(e.url)).map((e) => ({ url: e.url, title: e.title }));
   const n = await invoke("add_playlist", { entries, mode: pl.mode }).catch(() => 0);
-  $("dlg-playlist").close();
+  // A delayed submit must not close a playlist dialog reopened for another URL.
+  if (seq === pl.seq) $("dlg-playlist").close();
   if (state.view !== "all" && state.view !== "active") state.view = "all";
   toast(countText("toast.adding", n), "dl");
 };
