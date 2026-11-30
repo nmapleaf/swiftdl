@@ -13,7 +13,7 @@
   // A reloaded extension invalidates i18n as well as messaging in old pages.
   // Cache the short strings needed to build or recover the overlay after a
   // reload; other messages are read only while the runtime is valid.
-  const cached = Object.fromEntries(["downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated"].map((key) => [key, t(key)]));
+  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated"].map((key) => [key, t(key)]));
   const extensionUpdated = cached.extensionUpdated;
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
@@ -43,6 +43,7 @@
 
   function build() {
     host = document.createElement("swiftdl-overlay");
+    host.lang = cached.contentLanguage;
     host.style.cssText = "all:initial;position:fixed;inset:0 auto auto 0;width:0;height:0;z-index:2147483647;";
     root = host.attachShadow({ mode: "closed" });
     root.innerHTML = `<style>
