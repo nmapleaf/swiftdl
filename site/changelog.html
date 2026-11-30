@@ -74,6 +74,11 @@
 
     (async () => {
       const releases = await getReleases();
+      if (!releases[0].tag_name) {
+        document.getElementById("toc").innerHTML = "";
+        document.getElementById("releases").innerHTML = `<p class="text-muted">No public releases are available yet. Check the <a class="text-accent" href="${releases[0].html_url}">Releases page on GitHub</a>.</p>`;
+        return;
+      }
       document.getElementById("toc").innerHTML = releases.map((r, i) =>
         `<a class="flex items-center justify-between rounded-md px-2 py-1.5 ${i ? "text-muted" : "text-ink"} hover:text-ink" href="#${r.tag_name}"><span>${esc(r.tag_name)}</span>${i ? "" : '<span class="text-[11.5px] text-accent">Latest</span>'}</a>`).join("");
       document.getElementById("releases").innerHTML = releases.map((r, i) => `

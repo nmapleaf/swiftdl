@@ -5,23 +5,12 @@ const REPO = "nmapleaf/swiftdl";
 const GITHUB = `https://github.com/${REPO}`;
 
 // Used when the GitHub API can't be reached (offline, rate limited), so the
-// download buttons still point at real files.
-const FALLBACK = [{
-  tag_name: "v0.2.0",
-  name: "SwiftDL 0.2.0",
-  published_at: "2026-10-30T06:30:24Z",
-  html_url: `${GITHUB}/releases/tag/v0.2.0`,
-  body: "",
-  assets: [
-    ["SwiftDL_0.2.0_x64-setup.exe", 2736030], ["SwiftDL_0.2.0_x64_en-US.msi", 4026368],
-    ["SwiftDL_0.2.0_universal.dmg", 6726278], ["SwiftDL_universal.app.tar.gz", 6649292],
-    ["SwiftDL_0.2.0_amd64.AppImage", 84892152], ["SwiftDL_0.2.0_amd64.deb", 4613202],
-    ["SwiftDL-0.2.0-1.x86_64.rpm", 4623331], ["swiftdl-extension.zip", 20749],
-  ].map(([name, size]) => ({ name, size, browser_download_url: `${GITHUB}/releases/download/v0.2.0/${name}` })),
-}];
+// page remains usable. Until this repository has a public release, offer its
+// Releases page rather than inventing asset URLs.
+const RELEASE_PAGE = { html_url: `${GITHUB}/releases`, assets: [] };
 
 async function getReleases() {
-  const KEY = "swiftdl-releases";
+  const KEY = `swiftdl-releases:${REPO}`;
   try {
     const cached = JSON.parse(sessionStorage.getItem(KEY) || "null");
     if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.data;
@@ -34,7 +23,7 @@ async function getReleases() {
     try { sessionStorage.setItem(KEY, JSON.stringify({ at: Date.now(), data })); } catch {}
     return data;
   } catch {
-    return FALLBACK;
+    return [RELEASE_PAGE];
   }
 }
 
@@ -65,7 +54,7 @@ function classify(asset) {
   return k ? { ...k, order: KINDS.indexOf(k), asset } : null;
 }
 
-const filesFor = (release, os) => release.assets.map(classify).filter((f) => f && f.os === os).sort((a, b) => a.order - b.order);
+const filesFor = (release, os) => (release.assets || []).map(classify).filter((f) => f && f.os === os).sort((a, b) => a.order - b.order);
 
 function fmtSize(n) {
   if (!n) return "";
@@ -95,13 +84,14 @@ const icon = (name, cls = "") => `<svg class="${cls}" viewBox="0 0 24 24" fill="
 async function hydrateLatest() {
   const [latest] = await getReleases();
   const os = detectOS();
-  document.querySelectorAll("[data-version]").forEach((el) => { el.textContent = `v${version(latest)}`; });
+  const currentVersion = latest.tag_name ? version(latest) : "";
+  document.querySelectorAll("[data-version]").forEach((el) => { el.textContent = currentVersion ? `v${currentVersion}` : "Releases"; });
   const main = filesFor(latest, os).find((f) => f.primary);
   document.querySelectorAll("[data-download]").forEach((el) => {
-    el.href = main ? main.asset.browser_download_url : "download.html";
+    el.href = main ? main.asset.browser_download_url : latest.html_url;
     el.querySelector("[data-os]")?.replaceChildren(OS_NAMES[os]);
     const meta = el.parentElement.querySelector("[data-download-meta]");
-    if (meta && main) meta.textContent = `v${version(latest)} · ${main.ext} · ${fmtSize(main.asset.size)}`;
+    if (meta && main) meta.textContent = `v${currentVersion} · ${main.ext} · ${fmtSize(main.asset.size)}`;
   });
   document.querySelectorAll("[data-os-icon]").forEach((el) => { el.innerHTML = icon(os); });
   document.querySelectorAll("[data-os-logo]").forEach((el) => el.classList.add(`os-${os}`));

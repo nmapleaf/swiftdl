@@ -139,9 +139,10 @@ cargo tauri build</code></pre>
     (async () => {
       const releases = await getReleases();
       const latest = releases[0];
-      document.querySelectorAll("[data-version]").forEach((el) => { el.textContent = `v${version(latest)}`; });
-      document.getElementById("released").textContent = `Released ${fmtDate(latest.published_at)}`;
-      const zip = latest.assets.find((a) => /extension\.zip$/i.test(a.name));
+      const currentVersion = latest.tag_name ? version(latest) : "";
+      document.querySelectorAll("[data-version]").forEach((el) => { el.textContent = currentVersion ? `v${currentVersion}` : "Releases"; });
+      document.getElementById("released").textContent = latest.published_at ? `Released ${fmtDate(latest.published_at)}` : "See available releases on GitHub";
+      const zip = (latest.assets || []).find((a) => /extension\.zip$/i.test(a.name));
       if (zip) document.getElementById("ext-zip").href = zip.browser_download_url;
 
       renderPlatforms(document.getElementById("platforms"), latest);
