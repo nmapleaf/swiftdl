@@ -92,6 +92,51 @@
 const $ = (id) => document.getElementById(id);
 let secret = "";
 try { secret = localStorage.getItem("swiftdl-remote-secret") || ""; } catch {}
+// Opened from the QR code in SwiftDL: the secret comes after the #. Keep it,
+// then take it out of the address bar so it isn't left in view or in history.
+{
+  const linkParams = new URLSearchParams(location.hash.slice(1));
+  const linkLanguage = linkParams.get("lang");
+  if (linkLanguage === "en" || linkLanguage === "zh-CN") {
+    try { localStorage.setItem("swiftdl-remote-language", linkLanguage); } catch {}
+  }
+  const fromLink = linkParams.get("s");
+  if (fromLink) {
+    secret = fromLink;
+    try { localStorage.setItem("swiftdl-remote-secret", secret); } catch {}
+    history.replaceState(null, "", location.pathname);
+  }
+}
+let savedLanguage = "en";
+try { savedLanguage = localStorage.getItem("swiftdl-remote-language") || "en"; } catch {}
+const language = savedLanguage === "zh-CN" ? "zh-CN" : "en";
+const messages = {
+  en: {
+    paste: "Paste a link to download", download: "Download", pauseAll: "Pause all", resumeAll: "Resume all",
+    secretHelp: "Enter the secret from SwiftDL's Settings, Local API.", secret: "Secret", connect: "Connect",
+    downloadFallback: "Download", pause: "Pause", resume: "Resume", retry: "Retry", remove: "Remove", removeConfirm: "Remove?",
+    of: "{done} of {total}", left: "{time} left", finished: "Finished", paused: "Paused", waiting: "Waiting", failed: "Failed",
+    offline: "Offline", wrongSecret: "That isn't the right secret", idle: "Idle", downloading: "Downloading", complete: "Finished",
+    empty: "No downloads yet.<br>Paste a link above to start one.", added: "Added", addFailed: "Couldn't add that", pausedEverything: "Paused everything", resumed: "Resumed",
+  },
+  "zh-CN": {
+    paste: "粘贴下载链接", download: "下载", pauseAll: "全部暂停", resumeAll: "全部继续",
+    secretHelp: "请输入 SwiftDL 设置中“本地 API”的密钥。", secret: "密钥", connect: "连接",
+    downloadFallback: "下载", pause: "暂停", resume: "继续", retry: "重试", remove: "移除", removeConfirm: "确认移除？",
+    of: "{done} / {total}", left: "剩余 {time}", finished: "已完成", paused: "已暂停", waiting: "等待中", failed: "失败",
+    offline: "离线", wrongSecret: "密钥不正确", idle: "空闲", downloading: "正在下载", complete: "已完成",
+    empty: "还没有下载。<br>在上方粘贴链接即可开始。", added: "已添加", addFailed: "无法添加该链接", pausedEverything: "已暂停所有下载", resumed: "已继续",
+  },
+};
+const t = (key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), messages[language][key] || messages.en[key] || key);
+document.documentElement.lang = language;
+$("url").placeholder = t("paste");
+$("add").querySelector("button").textContent = t("download");
+$("pauseall").textContent = t("pauseAll");
+$("resumeall").textContent = t("resumeAll");
+$("gateform").querySelector("p").textContent = t("secretHelp");
+$("secret").placeholder = t("secret");
+$("gateform").querySelector("button").textContent = t("connect");
 const KEYS = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "errorMessage", "files"];
 
 async function rpc(calls) {
@@ -129,16 +174,16 @@ const I = {
 function row(d) {
   const total = Number(d.totalLength), done = Number(d.completedLength), speed = Number(d.downloadSpeed);
   const pct = total ? Math.min(100, (done / total) * 100) : d.status === "complete" ? 100 : 0;
-  const file = base(d.files?.[0]?.path) || "Download", e = ext(file);
-  const act = d.status === "active" || d.status === "waiting" ? `<button data-a="pause" title="Pause">${I.pause}</button>` : d.status === "paused" ? `<button data-a="resume" title="Resume">${I.play}</button>` : d.status === "error" ? `<button data-a="resume" title="Retry">${I.retry}</button>` : "";
+  const file = base(d.files?.[0]?.path) || t("downloadFallback"), e = ext(file);
+  const act = d.status === "active" || d.status === "waiting" ? `<button data-a="pause" title="${t("pause")}">${I.pause}</button>` : d.status === "paused" ? `<button data-a="resume" title="${t("resume")}">${I.play}</button>` : d.status === "error" ? `<button data-a="resume" title="${t("retry")}">${I.retry}</button>` : "";
   const bar = d.status === "complete" || d.status === "error" ? "" : `<span class="mini"><i style="width:${pct}%"></i></span>`;
-  const text = d.status === "active" ? `${bytes(done)} of ${bytes(total)} · ${bytes(speed)}/s${speed && total ? ` · ${clock((total - done) / speed)} left` : ""}`
-    : d.status === "complete" ? `${bytes(total || done)} · Finished`
-    : d.status === "paused" ? `${bytes(done)} of ${total ? bytes(total) : "?"} · Paused`
-    : d.status === "waiting" ? `${total ? bytes(total) : "Waiting"} · Waiting`
+  const text = d.status === "active" ? `${t("of", { done: bytes(done), total: bytes(total) })} · ${bytes(speed)}/s${speed && total ? ` · ${t("left", { time: clock((total - done) / speed) })}` : ""}`
+    : d.status === "complete" ? `${bytes(total || done)} · ${t("finished")}`
+    : d.status === "paused" ? `${t("of", { done: bytes(done), total: total ? bytes(total) : "?" })} · ${t("paused")}`
+    : d.status === "waiting" ? `${total ? bytes(total) : t("waiting")} · ${t("waiting")}`
     : "";
-  const sub = d.status === "error" ? `<span class="t err">${esc(d.errorMessage || "Failed")}</span>` : `${bar}<span class="t">${text}</span>`;
-  return `<div class="row ${d.status}" data-g="${d.gid}">${icon(d, pct)}<div class="name"><span class="n" title="${esc(file)}">${esc(file)}</span>${e ? `<span class="tag">${esc(e)}</span>` : ""}</div><div class="acts">${act}<button data-a="remove" title="Remove">${I.trash}</button></div><div class="sub">${sub}</div></div>`;
+  const sub = d.status === "error" ? `<span class="t err">${esc(d.errorMessage || t("failed"))}</span>` : `${bar}<span class="t">${text}</span>`;
+  return `<div class="row ${d.status}" data-g="${d.gid}">${icon(d, pct)}<div class="name"><span class="n" title="${esc(file)}">${esc(file)}</span>${e ? `<span class="tag">${esc(e)}</span>` : ""}</div><div class="acts">${act}<button data-a="remove" title="${t("remove")}">${I.trash}</button></div><div class="sub">${sub}</div></div>`;
 }
 const group = (title, list, right = "") => (list.length ? `<div class="gh"><span>${title}</span><span class="gc">${list.length}</span><span class="gr">${right}</span></div>${list.map(row).join("")}` : "");
 
@@ -152,15 +197,15 @@ async function refresh() {
   let out;
   try {
     out = await rpc([["aria2.getGlobalStat"], ["aria2.tellActive", KEYS], ["aria2.tellWaiting", 0, 200, KEYS], ["aria2.tellStopped", 0, 200, KEYS]]);
-  } catch { $("speed").textContent = "Offline"; return; }
-  if (unauthorized(out[0])) { gate(secret ? "That isn't the right secret" : ""); return; }
+  } catch { $("speed").textContent = t("offline"); return; }
+  if (unauthorized(out[0])) { gate(secret ? t("wrongSecret") : ""); return; }
   $("gate").classList.remove("on");
   const stat = val(out[0]) || {}, now = Number(stat.downloadSpeed) || 0;
-  $("speed").textContent = now ? bytes(now) + "/s" : "Idle";
+  $("speed").textContent = now ? bytes(now) + "/s" : t("idle");
   hist.push(now); if (hist.length > 40) hist.shift(); spark();
   const active = val(out[1]) || [], waiting = val(out[2]) || [], stopped = (val(out[3]) || []).slice().reverse();
-  const html = group("Downloading", active, now ? bytes(now) + "/s" : "") + group("Waiting", waiting) + group("Finished", stopped);
-  $("list").innerHTML = html || `<p class="empty">No downloads yet.<br>Paste a link above to start one.</p>`;
+  const html = group(t("downloading"), active, now ? bytes(now) + "/s" : "") + group(t("waiting"), waiting) + group(t("complete"), stopped);
+  $("list").innerHTML = html || `<p class="empty">${t("empty")}</p>`;
 }
 
 function gate(msg) { $("bad").textContent = msg || ""; $("gate").classList.add("on"); $("secret").focus(); }
@@ -179,11 +224,11 @@ $("add").addEventListener("submit", async (e) => {
   const url = $("url").value.trim();
   if (!url) return;
   const r = (await rpc([["aria2.addUri", [url]]]))[0];
-  if (Array.isArray(r)) { $("url").value = ""; toast("Added"); } else toast(r?.message || "Couldn't add that");
+  if (Array.isArray(r)) { $("url").value = ""; toast(t("added")); } else toast(r?.message || t("addFailed"));
   refresh();
 });
-$("pauseall").onclick = async () => { await rpc([["aria2.pauseAll"]]); toast("Paused everything"); refresh(); };
-$("resumeall").onclick = async () => { await rpc([["aria2.unpauseAll"]]); toast("Resumed"); refresh(); };
+$("pauseall").onclick = async () => { await rpc([["aria2.pauseAll"]]); toast(t("pausedEverything")); refresh(); };
+$("resumeall").onclick = async () => { await rpc([["aria2.unpauseAll"]]); toast(t("resumed")); refresh(); };
 
 // Remove asks twice: a stray tap on a phone shouldn't cancel a download.
 let armed = null, armTimer = 0;
@@ -193,7 +238,7 @@ $("list").addEventListener("click", async (e) => {
   if (!b) return;
   const gid = b.closest(".row").dataset.g, a = b.dataset.a;
   if (a === "remove") {
-    if (armed !== b) { disarm(); armed = b; b.classList.add("sure"); b.textContent = "Remove?"; clearTimeout(armTimer); armTimer = setTimeout(disarm, 3000); return; }
+    if (armed !== b) { disarm(); armed = b; b.classList.add("sure"); b.textContent = t("removeConfirm"); clearTimeout(armTimer); armTimer = setTimeout(disarm, 3000); return; }
     disarm();
   }
   await rpc([[{ pause: "aria2.pause", resume: "aria2.unpause", remove: "aria2.remove" }[a], gid]]);

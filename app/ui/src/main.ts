@@ -3,8 +3,9 @@
 
 import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
-import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo } from "./api";
-import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar } from "./util";
+import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, PhoneLink, AiSetup } from "./api";
+import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
+import type { Category } from "./util";
 import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 
@@ -26,11 +27,16 @@ function applyLanguage(language?: string | null) {
   $("set-proxy").placeholder = t("settings.none");
   $("set-debrid").placeholder = t("settings.notUsed");
   $("set-bind").placeholder = t("settings.any");
+  $("set-subs").placeholder = t("settings.none");
   $("set-api-secret").placeholder = t("settings.secretPlaceholder");
   renderStartAt();
   renderLimits();
   apiHint();
   renderBrowserPanel();
+  if (setCats.length) renderCats();
+  $("set-cats-edit").textContent = t($("set-cats-panel").hidden ? "settings.edit" : "browser.done");
+  if ($("dlg-phone").open) renderPhoneDialog();
+  if ($("dlg-ai").open) renderAiDialog();
   if ($("dlg-ext").open) renderExtensionGuide(guideBrowser);
   if (state.version) $("version").textContent = t("about.version", { version: state.version });
   renderDynamicChrome();
@@ -1007,7 +1013,7 @@ function renderGrabState() {
 }
 const looksLikeFile = (n: string) => /\.[a-z0-9]{2,5}$/i.test(n) && !/\.(html?|php|aspx?|jsp|js|css|json|xml|map)$/i.test(n);
 function grabVisible(): Found[] {
-  return grab.all.filter((f) => (grab.cat === "File" ? looksLikeFile(f.name) : grab.cat === "All" ? true : looksLikeFile(f.name) && catOf(f.name) === grab.cat));
+  return grab.all.filter((f) => (grab.cat === "File" ? looksLikeFile(f.name) : grab.cat === "All" ? true : looksLikeFile(f.name) && catOf(f.name, state.settings?.categories) === grab.cat));
 }
 function renderGrabRows() {
   const list = grabVisible();
@@ -1020,7 +1026,7 @@ function renderGrabRows() {
   }; });
 }
 function renderGrabChips() {
-  const cats = ["File", ...Object.keys(CATS).filter((c) => c !== "Other" && grab.all.some((f) => looksLikeFile(f.name) && catOf(f.name) === c)), "All"];
+  const cats = ["File", ...Object.keys(CATS).filter((c) => c !== "Other" && grab.all.some((f) => looksLikeFile(f.name) && catOf(f.name, state.settings?.categories) === c)), "All"];
   $("grab-chips").innerHTML = cats.map((c) => `<button type="button" class="chip${c === grab.cat ? " on" : ""}" data-c="${c}"><span>${c === "File" ? t("grab.allFiles") : c === "All" ? t("grab.everyLink") : esc(categoryName(c))}</span></button>`).join("");
 }
 function renderGrabControls() {
@@ -1116,7 +1122,9 @@ function nextPending() {
 // The whole page is zoomed by the app: CSS zoom made the layout taller than the
 // window, cutting off its bottom when maximized (#29).
 const applyScale = (pct?: number) => { invoke("set_zoom", { percent: pct && pct >= 80 && pct <= 160 ? pct : 100 }).catch(() => {}); };
-let setScale = 100, setDebridProvider = "realdebrid", setVideoDef = "ask";
+let setScale = 100, setDebridProvider = "realdebrid", setVideoDef = "ask", setSponsor = "off";
+function renderSponsor() { $("set-sponsor").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setSponsor)); }
+$("set-sponsor").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setSponsor = b.dataset.v!; renderSponsor(); } });
 function renderVideoDef() { $("set-videodef").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setVideoDef)); }
 $("set-videodef").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setVideoDef = b.dataset.v!; renderVideoDef(); } });
 // The local API needs a secret: make one when it is turned on without one.
@@ -1191,6 +1199,9 @@ function openSettings(tab = "general") {
   renderStartAt();
   setDir = s.downloadDir; $("set-dir").textContent = setDir;
   $("set-sort").checked = s.sortIntoCategories;
+  setCats = structuredClone(s.categories?.length ? s.categories : defaultCategories());
+  $("set-cats-panel").hidden = true;
+  renderCats();
   $("set-ask").checked = s.askBeforeDownload;
   $("set-notify").checked = s.notifyOnComplete;
   $("set-clip").checked = s.watchClipboard;
@@ -1204,6 +1215,10 @@ function openSettings(tab = "general") {
   setScale = s.uiScale || 100;
   renderScale();
   setVideoDef = s.videoDefault || "ask";
+  $("set-subs").value = s.videoSubtitles || "";
+  setSponsor = s.videoSponsorblock || "off";
+  renderSponsor();
+  $("set-vinfo").checked = s.videoEmbedInfo ?? true;
   renderVideoDef();
   $("set-api").checked = s.apiEnabled;
   $("set-api-port").value = String(s.apiPort || 6800);
@@ -1241,15 +1256,151 @@ document.querySelectorAll<HTMLElement>(".stepper").forEach((st) => st.addEventLi
   const input = $(st.dataset.for!);
   input.value = String(Math.min(+input.max, Math.max(+input.min, (+input.value || 0) + Number(b.dataset.d))));
 }));
+// ---------- Settings → Categories (#30) ----------
+// Each category's folder (a name inside the download folder, or a full path)
+// and file types. An extension belongs to one category, so typing it into one
+// takes it out of the others.
+let setCats: Category[] = [];
+const parseExts = (v: string) => [...new Set(v.split(/[\s,;]+/).map((e) => e.trim().replace(/^\*?\./, "").toLowerCase()).filter(Boolean))];
+function catsSummary() {
+  $("set-cats-sum").textContent = t("settings.categoriesCount", { count: setCats.length });
+}
+function renderCats() {
+  $("set-cats").innerHTML = setCats.map((c, i) => `<div class="cat-row">
+    <span class="cat-name"><i style="background:${(CATS[c.name] || CATS.Other).color}"></i>${esc(c.name)}</span>
+    <span class="cat-folder"><input class="txt" data-i="${i}" data-f="folder" value="${esc(c.folder)}" placeholder="${esc(t("categories.folderPlaceholder"))}" spellcheck="false" autocomplete="off" title="${esc(c.folder || t("categories.folderTitle"))}"><button type="button" class="sq-btn" data-pick="${i}" title="${esc(t("categories.folderTitle"))}">${icon("folder")}</button></span>
+    <input class="txt" data-i="${i}" data-f="ext" value="${esc(c.extensions.join(", "))}" placeholder="${esc(t("categories.extensionsPlaceholder"))}" title="${esc(t("categories.extensionsTitle"))}" spellcheck="false" autocomplete="off">
+  </div>`).join("");
+  catsSummary();
+}
+$("set-cats-edit").onclick = () => { const p = $("set-cats-panel"); p.hidden = !p.hidden; $("set-cats-edit").textContent = t(p.hidden ? "settings.edit" : "browser.done"); };
+$("set-cats-reset").onclick = () => { setCats = defaultCategories(); renderCats(); };
+$("set-cats").addEventListener("input", (e) => {
+  const t = target(e) as HTMLInputElement;
+  const c = setCats[Number(t.dataset.i)];
+  if (!c) return;
+  if (t.dataset.f === "folder") { c.folder = t.value; t.title = t.value; }
+  else c.extensions = parseExts(t.value);
+  catsSummary();
+});
+// Leaving a file-types box: take its extensions out of the other categories.
+$("set-cats").addEventListener("change", (e) => {
+  const input = target(e) as HTMLInputElement;
+  if (input.dataset.f !== "ext") return;
+  const c = setCats[Number(input.dataset.i)];
+  const moved: string[] = [];
+  for (const o of setCats) {
+    if (o === c) continue;
+    const keep = o.extensions.filter((x) => !c.extensions.includes(x));
+    if (keep.length !== o.extensions.length) { moved.push(`.${o.extensions.filter((x) => !keep.includes(x)).join(", .")} from ${o.name}`); o.extensions = keep; }
+  }
+  renderCats();
+  if (moved.length) toast(t("categories.moved", { types: moved.join("; "), name: c.name }), "ok");
+});
+$("set-cats").addEventListener("click", async (e) => {
+  const b = target(e).closest<HTMLElement>("[data-pick]");
+  if (!b) return;
+  const c = setCats[Number(b.dataset.pick)];
+  const d = await call("pick_folder", { start: isAbsolute(c.folder) ? c.folder : setDir || null });
+  if (d) { c.folder = d; renderCats(); }
+});
+// ---------- Connect your phone ----------
+// A QR code for the web remote, on this PC's network address, with the
+// secret in the link so the phone is signed in at once.
+let phoneDialog: PhoneLink | null = null;
+function renderPhoneDialog() {
+  const p = phoneDialog;
+  if (!p) return;
+  const body = $("phone-body");
+  if (p.state === "ready" && p.qr) {
+    body.innerHTML = `<div class="phone-qr">${p.qr}</div>
+        <ol><li>${t("phone.stepWifi")}</li><li>${t("phone.stepScan")}</li><li>${t("phone.stepHome")}</li></ol>
+        <div class="phone-url">${esc(p.url || "")}</div>
+        <p class="phone-warn">${t("phone.secretWarning")}</p>`;
+  } else if (p.state === "restart") {
+    body.innerHTML = `<p>${t("phone.restart")}</p><button type="button" class="btn primary" id="phone-restart">${t("phone.restartButton")}</button>`;
+    $("phone-restart").onclick = () => invoke("restart_app");
+  } else if (p.state === "offline") {
+    body.innerHTML = `<p>${t("phone.offline")}</p>`;
+  } else {
+    body.innerHTML = `<p>${t("phone.intro")}</p>
+      <p class="phone-warn">${t("phone.apiWarning")}</p>
+      <button type="button" class="btn primary" id="phone-on">${t("phone.turnOn")}</button>`;
+    $("phone-on").onclick = async () => {
+      phoneDialog = await invoke("connect_phone");
+      const s = (state.settings = (await invoke("get_state")).settings);
+      // Keep the open Settings form in step, or saving it would undo this.
+      $("set-api").checked = s.apiEnabled;
+      $("set-api-lan").checked = s.apiLan;
+      $("set-api-secret").value = s.apiSecret;
+      renderPhoneDialog();
+    };
+  }
+}
+async function showPhone() {
+  phoneDialog = await invoke("phone_link");
+  renderPhoneDialog();
+  const dlg = $("dlg-phone");
+  if (!dlg.open) dlg.showModal();
+}
+$("set-phone").onclick = () => showPhone();
+
+// ---------- Connect an AI assistant (MCP) ----------
+// Assistants start SwiftDL's own program with --mcp; it talks to this app
+// through the local API. Shows the line to paste for Claude Code, and the
+// config for Claude Desktop and other MCP apps.
+let aiDialog: AiSetup | null = null;
+function renderAiDialog() {
+  const a = aiDialog;
+  if (!a) return;
+  const body = $("ai-body");
+  if (a.state === "off") {
+    body.innerHTML = `<p>${t("ai.intro")}</p>
+      <p class="phone-warn">${t("ai.apiWarning")}</p>
+      <button type="button" class="btn primary" id="ai-on">${t("ai.turnOn")}</button>`;
+    $("ai-on").onclick = () => showAi(true);
+  } else if (a.state === "restart") {
+    body.innerHTML = `<p>${t("phone.restart")}</p><button type="button" class="btn primary" id="ai-restart">${t("phone.restartButton")}</button>`;
+    $("ai-restart").onclick = () => invoke("restart_app");
+  } else {
+    const exe = a.exe;
+    const cli = `claude mcp add swiftdl -- "${exe}" --mcp`;
+    const json = JSON.stringify({ mcpServers: { swiftdl: { command: exe, args: ["--mcp"] } } }, null, 2);
+    body.innerHTML = `<h4>${t("ai.claudeCode")}</h4><div class="code"><pre>${esc(cli)}</pre><button type="button" class="btn sm" data-copy="cli">${t("ai.copy")}</button></div>
+      <h4>${t("ai.claudeDesktopAndOther")}</h4><div class="code"><pre>${esc(json)}</pre><button type="button" class="btn sm" data-copy="json">${t("ai.copy")}</button></div>
+      <p class="try">${t("ai.desktopHint")}</p>`;
+    body.querySelectorAll<HTMLElement>("[data-copy]").forEach((b) => (b.onclick = async () => {
+      try { await navigator.clipboard.writeText(b.dataset.copy === "cli" ? cli : json); b.textContent = t("ai.copied"); } catch { toast(t("ai.copyFailed")); }
+    }));
+  }
+}
+async function showAi(enable = false) {
+  aiDialog = await invoke("ai_setup", { enable });
+  if (enable) {
+    const s = (state.settings = (await invoke("get_state")).settings);
+    $("set-api").checked = s.apiEnabled;
+    $("set-api-secret").value = s.apiSecret;
+  }
+  renderAiDialog();
+  const dlg = $("dlg-ai");
+  if (!dlg.open) dlg.showModal();
+}
+$("set-ai").onclick = () => showAi();
 $("set-browse").onclick = async () => { const d = await call("pick_folder", { start: setDir || null }); if (d) { setDir = d; $("set-dir").textContent = d; } };
 $("set-cancel").onclick = () => { restoreTheme(); $("dlg-settings").close(); };
-async function saveSettings(s: Settings) { await call("set_settings", { settings: s }); state.settings = s; render(); }
+async function saveSettings(s: Settings) {
+  await call("set_settings", { settings: s });
+  // The backend tidies some values (categories), so keep its copy.
+  try { state.settings = (await invoke("get_state")).settings; } catch { state.settings = s; }
+  render();
+}
 $("form-settings").addEventListener("submit", async (e) => {
   e.preventDefault();
   const clamp = (v: string, lo: number, hi: number, d: number) => Math.min(hi, Math.max(lo, Number.parseInt(v, 10) || d));
   await saveSettings({
     downloadDir: setDir || settings().downloadDir,
     sortIntoCategories: $("set-sort").checked,
+    categories: setCats,
     connections: clamp($("set-conns").value, 1, 32, 8),
     maxConcurrent: clamp($("set-concurrent").value, 1, 10, 3),
     speedLimitKib: setLimitKib,
@@ -1264,6 +1415,9 @@ $("form-settings").addEventListener("submit", async (e) => {
     debridToken: $("set-debrid").value.trim(),
     uiScale: setScale,
     videoDefault: setVideoDef,
+    videoSubtitles: $("set-subs").value.trim(),
+    videoSponsorblock: setSponsor,
+    videoEmbedInfo: $("set-vinfo").checked,
     apiEnabled: $("set-api").checked && !!$("set-api-secret").value.trim(),
     apiPort: clamp($("set-api-port").value, 1024, 65535, 6800),
     apiSecret: $("set-api-secret").value.trim(),

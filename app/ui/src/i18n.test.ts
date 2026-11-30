@@ -106,6 +106,25 @@ test("main-window dialogs, menus and toasts have matching bilingual messages", (
   assert.equal(translate("zh-CN", "palette.goTo", { view: "音乐" }), "前往音乐");
 });
 
+test("upstream settings, phone, AI and video extras have bilingual messages", () => {
+  const keys = [
+    "settings.categories", "settings.subtitles", "settings.sponsorSegments", "settings.videoInfo",
+    "settings.ai", "settings.phone", "dialog.aiAssistants", "dialog.yourPhone",
+    "phone.stepWifi", "phone.secretWarning", "phone.offline", "ai.desktopHint",
+    "download.addingSubtitles", "download.removingSponsors", "download.addingMetadata",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.equal(translate("zh-CN", "settings.categoriesCount", { count: 6 }), "6 个分类");
+  assert.equal(translate("en", "settings.categoriesCount", { count: 6 }), "6 categories");
+  assert.equal(translate("zh-CN", "categories.invalidFolder", { name: "Video" }), "“Video”的文件夹无效。");
+  assert.equal(translate("zh-CN", "categories.moved", { types: "mp4; mkv", name: "Video" }), "已将 mp4; mkv 移至Video");
+  assert.equal(translate("en", "categories.moved", { types: "mp4; mkv", name: "Video" }), "Moved mp4; mkv to Video");
+});
+
 test("English count messages retain singular and plural forms", () => {
   assert.equal(translate("en", pluralKey("composer.metalinkAdded", 1), { name: "file", count: 1 }), "Downloading file from 1 address");
   assert.equal(translate("en", pluralKey("composer.metalinkAdded", 2), { name: "file", count: 2 }), "Downloading file from 2 addresses");

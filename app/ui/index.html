@@ -157,13 +157,25 @@
               <div class="seg" id="set-scale"><button type="button" data-v="90">90%</button><button type="button" data-v="100">100%</button><button type="button" data-v="110">110%</button><button type="button" data-v="125">125%</button><button type="button" data-v="150">150%</button></div></div>
           </div>
           <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.categories">Categories</b><span id="set-cats-sum"></span></div><button type="button" class="btn sm" id="set-cats-edit" data-i18n="action.edit">Edit…</button></div>
+            <div class="set-row col cats-edit" id="set-cats-panel" hidden>
+              <div class="cats-head"><span data-i18n="settings.category">Category</span><span data-i18n="settings.folder">Folder</span><span data-i18n="settings.fileTypes">File types</span></div>
+              <div id="set-cats"></div>
+              <div class="cats-foot"><span class="muted" data-i18n="settings.categoriesDetail">A folder name goes inside the download folder; a full path can be anywhere. Empty saves into the download folder.</span><button type="button" class="link-btn" id="set-cats-reset" data-i18n="action.restoreDefaults">Restore defaults</button></div>
+            </div>
+          </div>
+          <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.subtitles">Subtitles</b><span data-i18n="settings.subtitlesHint">Languages to add, like en or en, hi</span></div><input id="set-subs" class="txt" placeholder="None" spellcheck="false" autocomplete="off"></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.sponsorSegments">Sponsor segments</b><span data-i18n="settings.sponsorSegmentsHint">Sponsor reads in YouTube videos, found by SponsorBlock</span></div>
+              <div class="seg" id="set-sponsor"><button type="button" data-v="off" data-i18n="settings.sponsor.keep">Keep</button><button type="button" data-v="mark" data-i18n="settings.sponsor.mark">Mark as chapters</button><button type="button" data-v="remove" data-i18n="settings.sponsor.remove">Cut out</button></div></div>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.videoInfo">Title and cover</b><span data-i18n="settings.videoInfoHint">Save the title, channel, chapters and thumbnail into video and music files</span></div><span class="switch"><input type="checkbox" id="set-vinfo"><i></i></span></label>
             <div class="set-row"><div class="sr-text"><b data-i18n="settings.downloadFolder">Download folder</b><span id="set-dir"></span></div><button type="button" class="btn sm" id="set-browse" data-i18n="action.change">Change…</button></div>
-            <label class="set-row"><div class="sr-text"><b data-i18n="settings.sortByType">Sort by file type</b><span data-i18n="settings.sortByTypeHint">Save videos, music, programs and archives into their own folders</span></div><span class="switch"><input type="checkbox" id="set-sort"><i></i></span></label>
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.sort">Sort by file type</b><span data-i18n="settings.sortHint">Save videos, music, programs and archives into their own folders</span></div><span class="switch"><input type="checkbox" id="set-sort"><i></i></span></label>
           </div>
           <div class="set-group">
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.confirmBrowser">Confirm browser downloads</b><span data-i18n="settings.confirmBrowserHint">Show New download before a download from the browser starts</span></div><span class="switch"><input type="checkbox" id="set-ask"><i></i></span></label>
             <div class="set-row col"><div class="sr-text"><b data-i18n="settings.videoLinks">Video links</b><span data-i18n="settings.videoLinksHint">What to do when you download a video. Skip the window to start right away.</span></div>
-              <div class="seg" id="set-videodef"><button type="button" data-v="ask" data-i18n="settings.video.ask">Ask each time</button><button type="button" data-v="high" data-i18n="settings.video.high">Up to 1080p</button><button type="button" data-v="best" data-i18n="settings.video.best">Best available</button><button type="button" data-v="audio" data-i18n="settings.video.audio">Audio only</button></div></div>
+              <div class="seg" id="set-videodef"><button type="button" data-v="ask" data-i18n="settings.askEachTime">Ask each time</button><button type="button" data-v="high" data-i18n="settings.upTo1080p">Up to 1080p</button><button type="button" data-v="best" data-i18n="settings.bestAvailable">Best available</button><button type="button" data-v="audio" data-i18n="settings.audioOnly">Audio only</button></div></div>
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.notifications">Notifications</b><span data-i18n="settings.notificationsHint">Notify me when a download finishes</span></div><span class="switch"><input type="checkbox" id="set-notify"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.startup">Start with the computer</b><span data-i18n="settings.startupHint">Open quietly in the tray at sign-in, so the browser extension always has SwiftDL to send downloads to</span></div><span class="switch"><input type="checkbox" id="set-startup"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.clipboard">Watch the clipboard</b><span data-i18n="settings.clipboardHint">When you switch to SwiftDL after copying a download link, offer to download it</span></div><span class="switch"><input type="checkbox" id="set-clip"><i></i></span></label>
@@ -196,6 +208,14 @@
               <div class="seg" id="set-debrid-provider"><button type="button" data-v="realdebrid">Real-Debrid</button><button type="button" data-v="alldebrid">AllDebrid</button><button type="button" data-v="premiumize">Premiumize</button></div></div>
             <div class="set-row"><div class="sr-text"><b data-i18n="settings.debridToken">Debrid API token</b><span data-i18n="settings.debridTokenHint">From the service's account page: real-debrid.com/apitoken, alldebrid.com/apikeys or premiumize.me/account.</span></div><input id="set-debrid" class="txt" type="password" placeholder="Not used" spellcheck="false" autocomplete="off"></div>
             <div class="set-row"><div class="sr-text"><b data-i18n="settings.networkAddress">Network address</b><span data-i18n="settings.networkAddressHint">Send downloads out only from this address, such as your VPN's. If it goes away, downloads stop instead of using another route. Restart SwiftDL to apply.</span></div><input id="set-bind" class="txt" placeholder="Any" spellcheck="false" autocomplete="off"></div>
+          </div>
+          <h2 data-i18n="settings.ai">AI assistants</h2>
+          <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.aiConnect">Connect an AI assistant</b><span data-i18n="settings.aiHint">Let Claude and other assistants add downloads and check on them, through MCP</span></div><button type="button" class="btn sm" id="set-ai" data-i18n="action.setup">Set up…</button></div>
+          </div>
+          <h2 data-i18n="settings.phone">Your phone</h2>
+          <div class="set-group">
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.phoneConnect">Connect your phone</b><span data-i18n="settings.phoneHint">Send links to this PC and follow downloads from your phone, on the same Wi-Fi</span></div><button type="button" class="btn sm" id="set-phone" data-i18n="action.showCode">Show code…</button></div>
           </div>
           <h2 data-i18n="settings.localApi">Local API</h2>
           <div class="set-group">
@@ -268,6 +288,22 @@
         <button value="cancel" class="btn" data-i18n="action.cancel">Cancel</button>
         <button value="ok" class="btn danger" id="del-ok" data-i18n="action.remove">Remove</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-ai" class="modal confirm phone ai">
+    <form method="dialog">
+      <h3 data-i18n="dialog.aiAssistants">AI assistants</h3>
+      <div id="ai-body"></div>
+      <div class="confirm-foot"><button value="cancel" class="btn" data-i18n="browser.done">Done</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-phone" class="modal confirm phone">
+    <form method="dialog">
+      <h3 data-i18n="dialog.yourPhone">Your phone</h3>
+      <div id="phone-body"></div>
+      <div class="confirm-foot"><button value="cancel" class="btn" data-i18n="browser.done">Done</button></div>
     </form>
   </dialog>
 
