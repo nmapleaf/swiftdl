@@ -310,7 +310,13 @@
     note(cached.readingQualities);
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
-      if (responseLost(error)) { note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`); setOpen(true); return true; }
+      if (responseLost(error)) {
+        note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`);
+        setOpen(true);
+        // runtime.id can be cleared just after the channel closes.
+        setTimeout(() => { if (!chrome.runtime?.id) note(`<span class="err">${extensionUpdated}</span>`); }, 0);
+        return true;
+      }
       res = null;
     }
     if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
