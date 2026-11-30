@@ -314,7 +314,8 @@
         const lost = document.createElement("span");
         lost.className = "err";
         lost.textContent = contextLost(error) ? extensionUpdated : cached.responseLost;
-        note(lost.outerHTML);
+        note("");
+        panel.querySelector(".msg").append(lost);
         setOpen(true);
         // Chromium may clear runtime.id after closing the response channel.
         // Stop once invalid, when this panel is replaced, or after one second.
