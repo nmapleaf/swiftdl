@@ -91,7 +91,7 @@ jobs:
             if ($package.Count -ne 1) { throw "Expected exactly one $language MSI" }
             $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($package[0].FullName, 0))
             try {
-              $template = $database.SummaryInformation.Property(7)
+              $template = $database.SummaryInformation(0).Property(7)
               $platform = ($template -split ';')[0]
               $expectedPlatform = if ('${{ matrix.arch }}' -eq 'arm64') { 'Arm64' } else { 'x64' }
               if ($platform -ne $expectedPlatform) { throw "$language MSI Template is '$template', expected $expectedPlatform" }
