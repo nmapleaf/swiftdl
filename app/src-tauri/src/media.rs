@@ -1186,8 +1186,10 @@ async fn finish(
     }
     add_headers(&mut cmd, &headers_for(&job.url, &job.headers, false));
     let dest = job.dest.clone();
-    // Work on the video and its sidecars in a folder of their own. Nothing
-    // beside the completed download is renamed, deleted or overwritten.
+    // Work on a copy and its sidecars in a folder of their own. The completed
+    // video stays at its destination throughout processing, including on a
+    // failure or cancellation. A hard link is not safe here: a tool opening
+    // the staged file for writing could also modify the original inode.
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1197,7 +1199,7 @@ async fn finish(
     };
     let tmp = parent.join(format!(".swiftdl-extras-{}-{nanos}", std::process::id()));
     let staged = tmp.join(dest.file_name().unwrap_or_default());
-    let prepared = std::fs::create_dir(&tmp).and_then(|_| std::fs::rename(&dest, &staged));
+    let prepared = std::fs::create_dir(&tmp).and_then(|_| std::fs::copy(&dest, &staged));
     if let Err(e) = prepared {
         crate::log::line(&format!(
             "extras for {}: couldn't isolate the video: {e}",
@@ -1261,14 +1263,13 @@ async fn finish(
             dest.display()
         ));
     }
-    // A hard link never replaces a new file the user may have put at `dest`.
-    let restored = if !dest.exists() {
-        std::fs::hard_link(&staged, &dest).and_then(|_| std::fs::remove_file(&staged))
+    // Commit only a successful post-process. On Unix rename atomically
+    // replaces the original. Windows cannot rename over an existing file, so
+    // keep its backup until the processed copy is safely in place.
+    let restored = if succeeded && !cancel.is_cancelled() {
+        commit_extras(&staged, &dest, &tmp.join("original"))
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "the destination now belongs to another file",
-        ))
+        Ok(false)
     };
     if let Err(ref e) = restored {
         crate::log::line(&format!(
@@ -1279,17 +1280,43 @@ async fn finish(
     } else {
         let _ = std::fs::remove_dir_all(&tmp);
     }
-    if succeeded && restored.is_ok() {
+    if restored.as_ref().is_ok_and(|replaced| *replaced) {
         if let Ok(m) = std::fs::metadata(&dest) {
             progress.total.store(m.len(), Ordering::Relaxed);
             progress.downloaded.store(m.len(), Ordering::Relaxed);
         }
     }
     *note.lock().unwrap() = None;
-    if (cancel.is_cancelled() && !succeeded) || !dest.exists() {
+    if cancel.is_cancelled() || !dest.exists() {
         Outcome::Paused
     } else {
         outcome
+    }
+}
+
+/// Returns true only when the processed copy replaced the finished download.
+/// The original is not removed on failure and is restored if the second
+/// rename fails on Windows.
+fn commit_extras(staged: &Path, dest: &Path, backup: &Path) -> std::io::Result<bool> {
+    #[cfg(not(windows))]
+    {
+        let _ = backup;
+        std::fs::rename(staged, dest)?;
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        std::fs::rename(dest, backup)?;
+        match std::fs::rename(staged, dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(backup);
+                Ok(true)
+            }
+            Err(e) => {
+                let _ = std::fs::rename(backup, dest);
+                Err(e)
+            }
+        }
     }
 }
 
@@ -1787,6 +1814,36 @@ mod tests {
             !args.lines().any(|a| a == &dest.to_string_lossy()),
             "yt-dlp must work in its isolated folder: {args}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_extras_replace_the_download_without_hard_links() {
+        let (dir, tools, job) = extras_fixture(
+            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nprintf 'processed video' > \"$out\"\nprintf '%s\\n' \"$out\" > \"$0.args\"\nexit 0\n",
+        );
+        let dest = job.dest.clone();
+        let out = tauri::async_runtime::block_on(finish(
+            &tools,
+            &job,
+            Outcome::Completed,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(matches!(out, Outcome::Completed));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"processed video");
+        assert_eq!(
+            std::fs::read(dest.with_extension("jpg")).unwrap(),
+            b"the user's picture"
+        );
+        assert!(!std::fs::read_dir(&dir).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".swiftdl-extras-")
+        }));
         let _ = std::fs::remove_dir_all(dir);
     }
 

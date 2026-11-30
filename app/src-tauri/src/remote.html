@@ -94,9 +94,9 @@ let secret = "";
 try { secret = localStorage.getItem("swiftdl-remote-secret") || ""; } catch {}
 // Opened from the QR code in SwiftDL: the secret comes after the #. Keep it,
 // then take it out of the address bar so it isn't left in view or in history.
+const linkParams = new URLSearchParams(location.hash.slice(1));
+const linkLanguage = linkParams.get("lang");
 {
-  const linkParams = new URLSearchParams(location.hash.slice(1));
-  const linkLanguage = linkParams.get("lang");
   if (linkLanguage === "en" || linkLanguage === "zh-CN") {
     try { localStorage.setItem("swiftdl-remote-language", linkLanguage); } catch {}
   }
@@ -109,7 +109,8 @@ try { secret = localStorage.getItem("swiftdl-remote-secret") || ""; } catch {}
 }
 let savedLanguage = "en";
 try { savedLanguage = localStorage.getItem("swiftdl-remote-language") || "en"; } catch {}
-const linkLanguage = new URLSearchParams(location.hash.slice(1)).get("lang");
+// The explicit QR language survives clearing the secret fragment and blocked
+// storage. It only falls back to a previously saved preference without it.
 const language = linkLanguage === "zh-CN" || linkLanguage === "en" ? linkLanguage : savedLanguage === "zh-CN" ? "zh-CN" : "en";
 const messages = {
   en: {

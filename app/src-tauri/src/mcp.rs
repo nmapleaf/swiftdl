@@ -290,21 +290,30 @@ impl Api {
         let mut p = vec![json!(format!("token:{}", self.secret))];
         p.extend(params.as_array().cloned().unwrap_or_default());
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": p }).to_string();
-        let mut answer = self.post(&body);
-        if answer.is_none() {
-            let _ = crate::native_host::launch_app(&["--background"]);
-            let ready = json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getGlobalStat", "params": [format!("token:{}", self.secret)] }).to_string();
-            for _ in 0..30 {
-                std::thread::sleep(Duration::from_millis(500));
-                if self.post(&ready).is_some() {
-                    // Only a read-only probe is retried: an unacknowledged
-                    // add_download must never be submitted a second time.
-                    answer = self.post(&body);
-                    break;
+        // Only a refused connection proves that the request was not sent. A
+        // partial write or lost response is indeterminate: never repeat a
+        // non-idempotent add_download in that case.
+        let v = match self.post(&body) {
+            Ok(value) => value,
+            Err(PostError::Unavailable) => {
+                let _ = crate::native_host::launch_app(&["--background"]);
+                let ready = json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getGlobalStat", "params": [format!("token:{}", self.secret)] }).to_string();
+                let mut ready_ok = false;
+                for _ in 0..30 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if self.post(&ready).is_ok_and(|v| v.get("error").is_none()) {
+                        ready_ok = true;
+                        break;
+                    }
                 }
+                if !ready_ok {
+                    return Err("Couldn't confirm SwiftDL received this request. Check List downloads before retrying; also restart once after enabling AI assistants.".into());
+                }
+                // The one and only attempt of the write after a ready probe.
+                self.post(&body).map_err(|_| "Couldn't confirm SwiftDL received this request. Check List downloads before retrying; also restart once after enabling AI assistants.".to_string())?
             }
-        }
-        let v = answer.ok_or("Couldn't confirm SwiftDL received this request. Check List downloads before retrying; also restart once after enabling AI assistants.")?;
+            Err(_) => return Err("Couldn't confirm SwiftDL received this request. Check List downloads before retrying; also restart once after enabling AI assistants.".into()),
+        };
         match v.get("error") {
             Some(e) => Err(e["message"]
                 .as_str()
@@ -314,23 +323,33 @@ impl Api {
         }
     }
 
-    fn post(&self, body: &str) -> Option<Value> {
+    fn post(&self, body: &str) -> Result<Value, PostError> {
         let port = self.port;
         let mut conn = TcpStream::connect_timeout(
             &SocketAddr::from(([127, 0, 0, 1], port)),
             Duration::from_secs(2),
         )
-        .ok()?;
+        .map_err(|_| PostError::Unavailable)?;
         let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
         let request = format!(
             "POST /jsonrpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        conn.write_all(request.as_bytes()).ok()?;
+        conn.write_all(request.as_bytes())
+            .map_err(|_| PostError::Uncertain)?;
         let mut raw = String::new();
         let _ = conn.read_to_string(&mut raw);
-        serde_json::from_str(raw.split("\r\n\r\n").nth(1)?).ok()
+        let body = raw.split("\r\n\r\n").nth(1).ok_or(PostError::Uncertain)?;
+        serde_json::from_str(body).map_err(|_| PostError::Uncertain)
     }
+}
+
+#[derive(Debug)]
+enum PostError {
+    /// No connection was made, so no request bytes could have been sent.
+    Unavailable,
+    /// The request may have reached SwiftDL; the outcome cannot be assumed.
+    Uncertain,
 }
 
 #[cfg(test)]
@@ -369,6 +388,34 @@ mod tests {
         );
         let off = handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_downloads", "arguments": {} } }), &mut no_api).unwrap();
         assert_eq!(off["result"]["isError"], true);
+    }
+
+    #[test]
+    fn a_lost_response_never_repeats_a_write() {
+        use std::io::Read as _;
+        use std::sync::mpsc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = mpsc::channel();
+        let _server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = [0u8; 8192];
+            let n = stream.read(&mut bytes).unwrap_or(0);
+            let request = String::from_utf8_lossy(&bytes[..n]).into_owned();
+            // A complete request was delivered but no response came back.
+            drop(stream);
+            sent.send(request).unwrap();
+        });
+        let api = Api {
+            port,
+            secret: "s3cret".into(),
+        };
+        let err = api
+            .call("aria2.addUri", json!(["https://example.invalid/file"]))
+            .unwrap_err();
+        assert!(err.contains("Check List downloads"), "{err}");
+        let request = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(request.matches("aria2.addUri").count(), 1, "{request}");
     }
 
     /// Against a real API server with a fake SwiftDL behind it.

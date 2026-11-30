@@ -537,6 +537,18 @@ pub fn rebase_saved(dest: &Path, new_url: &str) -> bool {
 /// agree, `Some(false)` if only the size does, which alone is too weak.
 pub fn saved_match(dest: &Path, remote: &crate::RemoteFile) -> Option<bool> {
     let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
+    // A validator is scoped to its resource, not globally unique. Only a
+    // query-token refresh of the same HTTP(S) origin and path is eligible.
+    let old = reqwest::Url::parse(&s.url).ok()?;
+    let new = reqwest::Url::parse(&remote.url).ok()?;
+    if old.scheme() != new.scheme()
+        || old.host_str() != new.host_str()
+        || old.port_or_known_default() != new.port_or_known_default()
+        || old.path() != new.path()
+        || !matches!(old.scheme(), "http" | "https")
+    {
+        return None;
+    }
     let size = remote.size?;
     if s.size != size || !remote.resumable {
         return None;
@@ -546,9 +558,8 @@ pub fn saved_match(dest: &Path, remote: &crate::RemoteFile) -> Option<bool> {
     if differs(&s.etag, &remote.etag) || differs(&s.last_modified, &remote.last_modified) {
         return None;
     }
-    // Only a shared strong ETag proves the bytes are unchanged. Last-Modified
-    // and weak ETags can be identical for different representations, so they
-    // must not select old partial segments for a newly supplied resource.
+    // Within that same resource, a shared strong ETag establishes the byte
+    // version. Last-Modified and weak ETags are not sufficient either.
     fn strong_etag(etag: &Option<String>) -> Option<&str> {
         etag.as_deref().filter(|e| !e.starts_with("W/"))
     }
@@ -666,6 +677,20 @@ mod rebase_tests {
             saved_match(&dest, &dated),
             Some(false),
             "the same timestamp may describe another resource"
+        );
+        saved(Some("e1"));
+        let mut other = remote(100, Some("e1"));
+        other.url = "https://other.invalid/f?t=new".into();
+        assert_eq!(
+            saved_match(&dest, &other),
+            None,
+            "an ETag is not globally unique"
+        );
+        other.url = "https://x/another-file?t=new".into();
+        assert_eq!(
+            saved_match(&dest, &other),
+            None,
+            "a different resource path is not a token refresh"
         );
         let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
         assert_eq!(

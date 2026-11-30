@@ -5,7 +5,7 @@
 use crate::settings::Settings;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -286,9 +286,14 @@ impl<R: Runtime> DownloadManager<R> {
 
     pub fn add(self: &Arc<Self>, req: AddRequest) -> u64 {
         let filename = req.filename.trim().to_string();
-        let path = swiftdl_engine::resolve_dest(&req.dir, &filename);
         let id = {
             let mut g = self.inner.lock().unwrap();
+            // Existing items own their final, `.part` and `.swiftdl` paths,
+            // including paused items whose final file does not exist yet.
+            // Allocate while holding the queue lock so two new IDs cannot
+            // reserve the same path and truncate each other's progress.
+            let occupied: HashSet<PathBuf> = g.items.iter().map(|i| i.path.clone()).collect();
+            let path = available_dest(&req.dir, &filename, &occupied);
             let id = g.next_id;
             g.next_id += 1;
             let category = g.settings.category_of(&filename);
@@ -1209,9 +1214,10 @@ impl<R: Runtime> DownloadManager<R> {
     /// Automatic link refresh: if `inc` is a new address for a paused or
     /// failed download (a link that expired, clicked again on the page), that
     /// download takes the new address and the browser's fresh cookies, and
-    /// continues where it stopped. Automatic reuse requires the same file name,
+    /// continues where it stopped. Automatic reuse requires the same resource
+    /// (HTTP origin and path, with only its query token refreshed), file name,
     /// size and strong ETag. A timestamp, weak ETag or name and size alone is
-    /// not enough to prove that old and new bytes belong to the same version.
+    /// not enough; an uncertain refresh becomes an independent queue item.
     async fn continue_with(self: &Arc<Self>, inc: &Incoming) -> bool {
         let stopped = self.stopped_files();
         if stopped.is_empty() {
@@ -1573,6 +1579,29 @@ fn plain_name(name: &str) -> String {
     format!("{stem}{ext}")
 }
 
+/// Reserves a fresh path for a new queue item. Unlike `resolve_dest`, a new
+/// ID never adopts an orphaned or another item's partial download.
+fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> PathBuf {
+    let base = dir.join(filename);
+    let stem = base.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = base
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (0..)
+        .map(|i| {
+            if i == 0 {
+                base.clone()
+            } else {
+                base.with_file_name(format!("{stem} ({i}){ext}"))
+            }
+        })
+        .find(|path| {
+            !occupied.contains(path) && !path.exists() && !swiftdl_engine::part_path(path).exists()
+        })
+        .unwrap()
+}
+
 fn remove_temp_files(path: &Path) {
     crate::media::cleanup(path);
     let _ = std::fs::remove_file(swiftdl_engine::part_path(path));
@@ -1738,6 +1767,41 @@ mod video_default_tests {
 #[cfg(test)]
 mod lock_regression_tests {
     use super::*;
+
+    #[test]
+    fn new_queue_ids_never_share_an_old_partial_file() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.inner.lock().unwrap().settings.max_concurrent = 0;
+        let dir = mgr.data_dir.clone();
+        let old = dir.join("same.bin.part");
+        std::fs::write(&old, b"unfinished bytes belonging to the old download").unwrap();
+        let request = || AddRequest {
+            url: "https://example.invalid/new-resource".into(),
+            filename: "same.bin".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: Some(100),
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        };
+        let first = mgr.add(request());
+        let second = mgr.add(request());
+        let items = mgr.snapshot();
+        let a = items.iter().find(|i| i.id == first).unwrap();
+        let b = items.iter().find(|i| i.id == second).unwrap();
+        assert_ne!(a.path, b.path);
+        assert_eq!(a.path, dir.join("same (1).bin"));
+        assert_eq!(b.path, dir.join("same (2).bin"));
+        assert_eq!(
+            std::fs::read(&old).unwrap(),
+            b"unfinished bytes belonging to the old download"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn adding_a_download_and_reporting_an_error_release_the_manager_lock() {

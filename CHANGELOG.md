@@ -25,8 +25,9 @@ uses [Semantic Versioning](https://semver.org/).
   link has expired, clicking the download on the website again continues it
   from where it stopped, with the new link and the browser's fresh cookies,
   instead of starting a new download. It only does this when the new link is
-  the same file: the same size and a matching strong ETag. If the server
-  doesn't provide one, the refreshed link starts a separate download rather
+  the same file: the same resource address apart from its query token, name,
+  size and a matching strong ETag. If the server doesn't provide one, the
+  refreshed link starts a separate download with its own partial files rather
   than mixing bytes from two versions. A download that fails because its link
   expired now says so, and says what to do.
 - **Edit the categories** (#30): Settings → General → Categories sets each

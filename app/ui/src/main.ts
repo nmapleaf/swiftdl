@@ -1220,21 +1220,25 @@ function openSettings(tab = "general") {
   renderSponsor();
   $("set-vinfo").checked = s.videoEmbedInfo ?? true;
   renderVideoDef();
-  $("set-api").checked = s.apiEnabled;
-  $("set-api-port").value = String(s.apiPort || 6800);
-  $("set-api-secret").value = s.apiSecret || "";
-  $("set-api-lan").checked = s.apiLan;
-  apiHint();
+  renderSpeedSettings();
   $("set-offer").checked = s.offerExtension;
   $("set-progress-win").checked = s.showProgressWindow;
   $("set-tray").checked = s.closeToTray;
-  loadIntegration();
   $("set-conns").value = String(s.connections);
   $("set-concurrent").value = String(s.maxConcurrent);
   setLimitKib = s.speedLimitKib;
   renderLimits();
   showTab(tab);
   $("dlg-settings").showModal();
+}
+function renderSpeedSettings() {
+  const s = settings();
+  $("set-api").checked = s.apiEnabled;
+  ($("set-api-port") as HTMLInputElement).value = String(s.apiPort || 6800);
+  ($("set-api-secret") as HTMLInputElement).value = s.apiSecret || "";
+  ($("set-api-lan") as HTMLInputElement).checked = s.apiLan;
+  apiHint();
+  loadIntegration();
 }
 function renderLimits() {
   $("set-limits").innerHTML = LIMITS.map((k) => `<button type="button" data-k="${k}" class="${k === setLimitKib ? "on" : ""}">${k ? bytes(k * 1024) + "/s" : t("action.off")}</button>`).join("");
@@ -1343,6 +1347,7 @@ function renderPhoneDialog() {
       $("set-api-lan").checked = s.apiLan;
       $("set-api-secret").value = s.apiSecret;
       renderPhoneDialog();
+      renderSpeedSettings();
     };
   }
 }
@@ -1400,6 +1405,8 @@ async function showAi(enable = false) {
     $("set-api-secret").value = s.apiSecret;
   }
   renderAiDialog();
+  // Keep the open Speed form in sync after setup and after the child closes.
+  renderSpeedSettings();
   const dlg = $("dlg-ai");
   if (!dlg.open) dlg.showModal();
 }
