@@ -82,20 +82,9 @@ jobs:
           }
           if ($msi.Count -ne 2) { throw "Expected separate English and Chinese MSI files, got $($msi.Count)" }
           $installer = New-Object -ComObject WindowsInstaller.Installer
-          $previousInstaller = New-Object -ComObject WindowsInstaller.Installer
-          $previousPackage = "previous-${{ matrix.arch }}-en-US.msi"
-          Invoke-WebRequest "https://github.com/nmapleaf/swiftdl/releases/download/v0.5.2/SwiftDL_0.5.2_${{ matrix.arch }}_en-US.msi" -OutFile $previousPackage
-          $previousDatabase = $previousInstaller.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $previousInstaller, @((Resolve-Path $previousPackage).Path, 0))
-          try {
-            $view = $previousDatabase.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $previousDatabase, @("SELECT Value FROM Property WHERE Property='UpgradeCode'"))
-            $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
-            $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
-            $expectedUpgradeCode = $record.StringData(1)
-            $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
-            if (-not $expectedUpgradeCode) { throw 'Previous release has no UpgradeCode' }
-          } finally {
-            [void][Runtime.InteropServices.Marshal]::ReleaseComObject($previousDatabase)
-          }
+          # Read from both existing v0.5.2 x64 and Arm64 MSI Property tables.
+          # Keep this offline so a private draft Release is not a CI dependency.
+          $expectedUpgradeCode = '{7240F3DC-5EC5-5DBF-A743-B1F3B2188F99}'
           $upgradeCodes = @{}
           foreach ($language in @('en-US', 'zh-CN')) {
             $package = @($msi | Where-Object { $_.Name -match "_${{ matrix.arch }}_$([regex]::Escape($language))\.msi$" })
