@@ -41,9 +41,20 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
 /// Accept only an installer asset downloaded from this repository's Release.
 /// Checking the parsed URL also rejects lookalike hosts, prefixes and credentials.
 fn is_owned_asset(url: &str) -> bool {
-    let Ok(url) = Url::parse(url) else {
+    if url
+        .bytes()
+        .any(|byte| byte.is_ascii_control() || byte == b'\\' || byte == b'%')
+    {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(url) else {
         return false;
     };
+    // Do not let the URL parser turn a different raw path into a trusted one.
+    if parsed.as_str() != url {
+        return false;
+    }
+    let url = parsed;
     let expected = ["nmapleaf", "swiftdl", "releases", "download"];
     url.scheme() == "https"
         && url.host() == Some(Host::Domain("github.com"))
@@ -137,18 +148,25 @@ pub async fn check(client: &Client) -> Result<Option<Update>> {
 /// the user's shortcuts, and `/R` starts SwiftDL again afterwards.
 #[cfg(windows)]
 pub async fn run_installer(client: &Client, url: &str) -> Result<()> {
-    if !is_owned_asset(url) {
-        bail!("refusing to install from {url}");
-    }
+    let Some(url) = Url::parse(url)
+        .ok()
+        .filter(|url| is_owned_asset(url.as_str()))
+    else {
+        bail!("refusing to install from an untrusted source");
+    };
+    let name = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .unwrap_or("SwiftDL-setup.exe");
     let bytes = client
-        .get(url)
+        .get(url.as_str())
         .header("User-Agent", "SwiftDL")
         .send()
         .await?
         .error_for_status()?
         .bytes()
         .await?;
-    let path = std::env::temp_dir().join(url.rsplit('/').next().unwrap_or("SwiftDL-setup.exe"));
+    let path = std::env::temp_dir().join(name);
     std::fs::write(&path, &bytes).with_context(|| format!("could not save {}", path.display()))?;
     std::process::Command::new(&path)
         .args(["/P", "/R", "/UPDATE"])
@@ -197,6 +215,8 @@ mod tests {
             "https://github.com/nmapleaf/swiftdl/releases/download//file.exe",
             "https://github.com/nmapleaf/swiftdl/releases/download/v1/dir/file.exe",
             "https://github.com/nmapleaf/swiftdl/releases/download/v1/file.exe/extra",
+            "https://github.com/nmapleaf/swiftdl/releases/download/v1\\SwiftDL_1_x64-setup.exe",
+            "https://github.com/..\nmapleaf\\swiftdl\\releases\\download\\v1\\SwiftDL_1_x64-setup.exe",
             "https://github.com/nmapleaf/swiftdl/releases/download/v1/..%2Fother.exe",
             "https://github.com/nmapleaf/swiftdl/releases/download/v1/%2E%2E%2Fother.exe",
             "https://github.com/nmapleaf/swiftdl/releases",
