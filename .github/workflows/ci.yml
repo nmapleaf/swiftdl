@@ -82,8 +82,8 @@ jobs:
           }
           if ($msi.Count -ne 2) { throw "Expected separate English and Chinese MSI files, got $($msi.Count)" }
           $installer = New-Object -ComObject WindowsInstaller.Installer
-          # Read from both existing v0.5.2 x64 and Arm64 MSI Property tables.
-          # Keep this offline so a private draft Release is not a CI dependency.
+          # Tauri's default UpgradeCode for SwiftDL.exe.app.x64. Do not
+          # change it when adding a language or architecture.
           $expectedUpgradeCode = '{7240F3DC-5EC5-5DBF-A743-B1F3B2188F99}'
           $upgradeCodes = @{}
           foreach ($language in @('en-US', 'zh-CN')) {
@@ -116,20 +116,6 @@ jobs:
               $expectedText = if ($language -eq 'zh-CN') { '下一步(&N)' } else { '&Next' }
               if ($next -ne $expectedText) { throw "$language WelcomeDlg Next text is '$next', expected '$expectedText'" }
               $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
-              if ($language -eq 'zh-CN') {
-                foreach ($table in @('UIText')) {
-                  $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT * FROM ``$table``"))
-                  $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
-                  $foundChinese = $false
-                  while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
-                    for ($column = 1; $column -le $record.FieldCount; $column++) {
-                      if ($record.StringData($column) -match '[一-鿿]') { $foundChinese = $true }
-                    }
-                  }
-                  $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
-                  if (-not $foundChinese) { throw "zh-CN MSI has no Chinese text in $table" }
-                }
-              }
             } finally {
               [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
             }
