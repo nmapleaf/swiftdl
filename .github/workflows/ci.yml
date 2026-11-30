@@ -29,6 +29,102 @@ jobs:
       - run: cargo test --workspace
       - run: cargo build -p swiftdl-app
 
+  # Windows-only bundles must be built on Windows: Linux CI cannot validate
+  # NSIS/WiX localization or MSI output. These are build checks, not a release.
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            arch: x64
+          - platform: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build the interface
+        working-directory: app
+        run: npm ci && npm run build
+      - name: Build Windows installers
+        working-directory: app/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: Validate bilingual NSIS and MSI bundles
+        shell: pwsh
+        working-directory: app/src-tauri
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
+          if (($config.bundle.windows.nsis.languages -join ',') -ne 'English,SimpChinese') { throw 'NSIS languages changed' }
+          if ($config.bundle.windows.nsis.PSObject.Properties.Name -contains 'displayLanguageSelector') { throw 'Language selector must stay disabled' }
+          if (($config.bundle.windows.wix.language -join ',') -ne 'en-US,zh-CN') { throw 'WiX languages changed' }
+          $bundles = Join-Path (Resolve-Path ../../target/release/bundle) ''
+          $nsis = @(Get-ChildItem (Join-Path $bundles nsis) -Filter '*.exe')
+          $msi = @(Get-ChildItem (Join-Path $bundles msi) -Filter '*.msi')
+          if ($nsis.Count -ne 1) { throw "Expected one bilingual NSIS installer, got $($nsis.Count)" }
+          $nsisDirectory = "../../target/release/nsis/${{ matrix.arch }}"
+          $nsisSource = Get-Content "$nsisDirectory/installer.nsi" -Raw
+          foreach ($language in @('English', 'SimpChinese')) {
+            if ($nsisSource -notmatch [regex]::Escape("!insertmacro MUI_LANGUAGE `"$language`"")) { throw "NSIS source is missing $language" }
+            if ($nsisSource -notmatch "(?m)^\s*!include\s+`"[^`"\r\n]*(?:[\\/])?$language\.nsh`"") { throw "NSIS source is missing $language messages" }
+            if (-not (Test-Path "$nsisDirectory/$language.nsh")) { throw "Generated $language NSIS messages are missing" }
+          }
+          if ($nsis[0].Name -notmatch "_${{ matrix.arch }}-setup\.exe$") { throw "Unexpected NSIS architecture or name: $($nsis[0].Name)" }
+          foreach ($language in @('en-US', 'zh-CN')) {
+            if (-not ($msi.Name -match "_${{ matrix.arch }}_$([regex]::Escape($language))\.msi$")) { throw "Missing ${{ matrix.arch }} $language MSI" }
+          }
+          if ($msi.Count -ne 2) { throw "Expected separate English and Chinese MSI files, got $($msi.Count)" }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          # Tauri's default UpgradeCode for SwiftDL.exe.app.x64. Do not
+          # change it when adding a language or architecture.
+          $expectedUpgradeCode = '{7240F3DC-5EC5-5DBF-A743-B1F3B2188F99}'
+          $upgradeCodes = @{}
+          foreach ($language in @('en-US', 'zh-CN')) {
+            $package = @($msi | Where-Object { $_.Name -match "_${{ matrix.arch }}_$([regex]::Escape($language))\.msi$" })
+            if ($package.Count -ne 1) { throw "Expected exactly one $language MSI" }
+            $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($package[0].FullName, 0))
+            try {
+              $template = $database.SummaryInformation(0).Property(7)
+              $platform = ($template -split ';')[0]
+              $expectedPlatform = if ('${{ matrix.arch }}' -eq 'arm64') { 'Arm64' } else { 'x64' }
+              if ($platform -ne $expectedPlatform) { throw "$language MSI Template is '$template', expected $expectedPlatform" }
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Value FROM Property WHERE Property='ProductLanguage'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $productLanguage = [int]$record.StringData(1)
+              $expected = if ($language -eq 'zh-CN') { 2052 } else { 1033 }
+              if ($productLanguage -ne $expected) { throw "$language MSI has ProductLanguage $productLanguage, expected $expected" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Value FROM Property WHERE Property='UpgradeCode'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $upgradeCodes[$language] = $record.StringData(1)
+              if (-not $upgradeCodes[$language]) { throw "$language MSI has no UpgradeCode" }
+              if ($upgradeCodes[$language] -ne $expectedUpgradeCode) { throw "$language MSI UpgradeCode differs from the previous release" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Text FROM Control WHERE Dialog_='WelcomeDlg' AND Control='Next'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $next = $record.StringData(1)
+              $expectedText = if ($language -eq 'zh-CN') { '下一步(&N)' } else { '&Next' }
+              if ($next -ne $expectedText) { throw "$language WelcomeDlg Next text is '$next', expected '$expectedText'" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+            } finally {
+              [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
+            }
+          }
+          if ($upgradeCodes['en-US'] -ne $upgradeCodes['zh-CN']) { throw 'English and Chinese MSI must share the same UpgradeCode' }
+          $nsis.FullName
+          $msi.FullName
+          if (-not (Test-Path windows/hooks.nsh)) { throw 'NSIS uninstall hooks missing' }
+
   # The app has macOS-only code (opening magnet links and .torrent files);
   # make sure it compiles there too.
   macos:

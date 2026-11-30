@@ -47,7 +47,11 @@
       "gen/extension-firefox/": "extension-firefox/"
     },
     "windows": {
+      "wix": {
+        "language": ["en-US", "zh-CN"]
+      },
       "nsis": {
+        "languages": ["English", "SimpChinese"],
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
         "sidebarImage": "windows/sidebar.bmp",
