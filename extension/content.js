@@ -311,10 +311,21 @@
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
       if (responseLost(error)) {
-        note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`);
+        const lost = document.createElement("span");
+        lost.className = "err";
+        lost.textContent = contextLost(error) ? extensionUpdated : cached.responseLost;
+        note(lost.outerHTML);
         setOpen(true);
-        // runtime.id can be cleared just after the channel closes.
-        setTimeout(() => { if (!chrome.runtime?.id) note(`<span class="err">${extensionUpdated}</span>`); }, 0);
+        // Chromium may clear runtime.id after closing the response channel.
+        // Stop once invalid, when this panel is replaced, or after one second.
+        const deadline = Date.now() + 1000;
+        const check = () => {
+          if (!lost.isConnected) return;
+          if (!chrome.runtime?.id) { lost.textContent = extensionUpdated; return; }
+          if (Date.now() < deadline) setTimeout(check, 20);
+        };
+        if (contextLost(error)) return true;
+        setTimeout(check, 0);
         return true;
       }
       res = null;
