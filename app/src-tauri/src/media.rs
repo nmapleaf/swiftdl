@@ -1198,12 +1198,24 @@ async fn finish(
         return outcome;
     };
     let tmp = parent.join(format!(".swiftdl-extras-{}-{nanos}", std::process::id()));
-    let staged = tmp.join(dest.file_name().unwrap_or_default());
+    // Only remove a directory this task actually created. Another process may
+    // already own a colliding name and its recovery files.
+    if let Err(e) = std::fs::create_dir(&tmp) {
+        crate::log::line(&format!(
+            "extras for {}: couldn't isolate the video: {e}",
+            dest.display()
+        ));
+        *note.lock().unwrap() = None;
+        return outcome;
+    }
+    let staged = tmp.join("work").join(dest.file_name().unwrap_or_default());
+    let backup = tmp.join("backup").join("original");
     // A filesystem watch is advisory rather than an atomic lock: no rename,
     // link or exclusive-open flag can stop another program replacing dest.
     // Copy from the same open handle that commit writes through.
-    let prepared = std::fs::create_dir(&tmp)
-        .and_then(|_| prepare_original(&dest, &staged, &tmp.join("original")));
+    let prepared = std::fs::create_dir(tmp.join("work"))
+        .and_then(|_| std::fs::create_dir(tmp.join("backup")))
+        .and_then(|_| prepare_original(&dest, &staged, &backup));
     if let Err(e) = prepared {
         crate::log::line(&format!(
             "extras for {}: couldn't isolate the video: {e}",
@@ -1269,7 +1281,7 @@ async fn finish(
     }
     // Commit only a successful post-process, through the original handle.
     let restored = if succeeded && !cancel.is_cancelled() {
-        commit_extras(&staged, &tmp.join("original"), prepared.unwrap())
+        commit_extras(&staged, &backup, prepared.unwrap())
     } else {
         Ok(false)
     };
@@ -1373,16 +1385,49 @@ fn commit_extras(
         }
         return Err(error);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let current = std::fs::metadata(&original.dest)?;
-        if current.dev() != original.meta.dev() || current.ino() != original.meta.ino() {
-            // We updated the original inode, not the replacement at the path.
-            return Ok(false);
-        }
+    if !destination_is_original(&original)? {
+        // We updated the original file, not a replacement at the path. Keep
+        // both the user's new file and our recovery backup; do not complete.
+        return Ok(false);
     }
     Ok(true)
+}
+
+#[cfg(unix)]
+fn destination_is_original(original: &PreparedFile) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let current = std::fs::metadata(&original.dest)?;
+    Ok(current.dev() == original.meta.dev() && current.ino() == original.meta.ino())
+}
+
+#[cfg(windows)]
+fn destination_is_original(original: &PreparedFile) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    fn id(file: &std::fs::File) -> std::io::Result<FILE_ID_INFO> {
+        let mut id = FILE_ID_INFO::default();
+        // FILE_ID_INFO is repr(C), sized exactly for this Win32 query.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as _,
+                FileIdInfo,
+                (&mut id as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(id)
+        }
+    }
+    let original_id = id(&original.file)?;
+    let path = std::fs::File::open(&original.dest)?;
+    let path_id = id(&path)?;
+    Ok(path_id.VolumeSerialNumber == original_id.VolumeSerialNumber
+        && path_id.FileId.Identifier == original_id.FileId.Identifier)
 }
 
 /// The formats a quality choice means, picked from a saved lookup the same
@@ -1886,7 +1931,7 @@ mod tests {
     #[test]
     fn a_missing_staged_file_never_truncates_the_completed_download() {
         let (dir, tools, job) = extras_fixture(
-            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nchmod 000 \"$out\"\nexit 0\n",
+            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nrm -f \"$out\"\nexit 0\n",
         );
         let dest = job.dest.clone();
         let out = tauri::async_runtime::block_on(finish(
@@ -1905,6 +1950,39 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".swiftdl-extras-")
         }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_video_named_original_has_a_separate_recovery_backup() {
+        let (dir, tools, mut job) = extras_fixture(
+            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nrm -f \"$out\"\nexit 0\n",
+        );
+        job.dest = dir.join("original");
+        std::fs::rename(dir.join("video.m4a"), &job.dest).unwrap();
+        let dest = job.dest.clone();
+        let out = tauri::async_runtime::block_on(finish(
+            &tools,
+            &job,
+            Outcome::Completed,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(matches!(out, Outcome::Paused));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"completed video");
+        let mut backups = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".swiftdl-extras-")
+            })
+            .map(|e| e.path().join("backup").join("original"));
+        let backup = backups.next().expect("recovery backup");
+        assert_eq!(std::fs::read(backup).unwrap(), b"completed video");
         let _ = std::fs::remove_dir_all(dir);
     }
 
