@@ -327,8 +327,9 @@ button.chip:hover { background: var(--hover); color: var(--text); }
 .props dd:hover .copy { opacity: 1; }
 .props .copy:hover { background: var(--hover); color: var(--text); }
 .props .copy svg.ic { width: 13px; height: 13px; }
-.ins-foot { display: flex; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); flex: none; }
-.ins-foot .btn:not(.icon) { flex: 1; }
+.ins-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); flex: none; }
+.ins-foot .btn:not(.icon) { flex: 1; min-width: max-content; }
+.ins-foot .btn.icon { flex: none; margin-left: auto; }
 
 /* ============ Buttons ============ */
 .btn {

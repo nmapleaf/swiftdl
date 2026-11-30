@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "check": "tsc --noEmit",
-    "test": "tsc --project tsconfig.test.json && node --test dist-test/i18n.test.js",
+    "test": "tsc --project tsconfig.test.json && node --test dist-test/i18n.test.js dist-test/playlist-request.test.js",
     "preview": "vite preview"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, messages, draftLanguage, unchangedDraft, type MessageKey } from "./i18n.js";
+import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, messages, draftLanguage, unchangedDraft, pluralKey, type MessageKey } from "./i18n.js";
 
 test("English is the default and unknown or legacy values fall back safely", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -74,6 +74,49 @@ test("download confirmation, media, torrent and progress messages retain dynamic
   for (const key of keys) {
     assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
   }
+});
+
+test("main-window dialogs, menus and toasts have matching bilingual messages", () => {
+  const keys = [
+    "drop.title", "composer.idle", "composer.invalidUrl", "composer.metalinkAdded",
+    "playlist.title", "playlist.high", "composer.findFiles", "grab.files",
+    "inspector.progress", "inspector.receivedOf", "delete.cancelText", "delete.manyLiveText",
+    "menu.selected", "palette.noResults", "onboard.title", "update.available",
+    "toast.downloading", "toast.removedMany", "action.downloadBrowser",
+    "common.open", "common.yes", "common.noResume", "action.clearFinishedHint",
+    "action.copyPath", "action.copyLink", "action.showFolder", "action.retry", "action.more",
+    "action.dismiss", "action.custom", "action.pause", "action.resume", "action.removeCount",
+    "composer.unknownSize", "composer.reachLink", "playlist.loading", "playlist.count",
+    "grab.allFiles", "grab.loading", "grab.none", "inspector.sha256", "inspector.from",
+    "delete.confirmMany", "palette.pauseAll", "palette.resumeAll", "palette.limit",
+    "palette.noLimit", "palette.browser", "onboard.addTo", "onboard.description",
+    "update.notes", "update.download", "toast.copyNewLink", "toast.pasteNoLinks", "toast.noClipboardLink",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.equal(translate("en", "playlist.downloadCountPlural", { count: 2 }), "Download 2 videos");
+  assert.equal(translate("zh-CN", "playlist.downloadCount", { count: 2 }), "下载 2 个视频");
+  assert.equal(translate("en", "delete.manyTitle", { count: 2 }), "Remove 2 downloads?");
+  assert.equal(translate("zh-CN", "delete.manyTitle", { count: 2 }), "移除 2 个下载？");
+  assert.equal(translate("en", "toast.downloading", { name: "file <1>.zip" }), "Downloading file <1>.zip");
+  assert.equal(translate("zh-CN", "toast.downloading", { name: "文件.zip" }), "正在下载 文件.zip");
+  assert.equal(translate("zh-CN", "palette.goTo", { view: "音乐" }), "前往音乐");
+});
+
+test("English count messages retain singular and plural forms", () => {
+  assert.equal(translate("en", pluralKey("composer.metalinkAdded", 1), { name: "file", count: 1 }), "Downloading file from 1 address");
+  assert.equal(translate("en", pluralKey("composer.metalinkAdded", 2), { name: "file", count: 2 }), "Downloading file from 2 addresses");
+  assert.equal(translate("en", pluralKey("toast.adding", 1), { count: 1 }), "Adding 1 download");
+  assert.equal(translate("en", pluralKey("toast.adding", 2), { count: 2 }), "Adding 2 downloads");
+  assert.equal(translate("en", pluralKey("playlist.downloadCount", 1), { count: 1 }), "Download 1 video");
+  assert.equal(translate("en", pluralKey("playlist.downloadCount", 2), { count: 2 }), "Download 2 videos");
+  assert.equal(translate("en", pluralKey("grab.downloadCount", 1), { count: 1 }), "Download 1 file");
+  assert.equal(translate("en", pluralKey("grab.downloadCount", 2), { count: 2 }), "Download 2 files");
+  assert.equal(translate("en", "delete.manyLiveText", { live: 1, count: 3 }), "1 still running or waiting will stop and their partial data will be deleted. The rest will be removed from SwiftDL.");
+  assert.equal(translate("zh-CN", "delete.manyLiveText", { live: 1, count: 3 }), "1 个仍在运行或等待的下载将停止，其已下载的未完成数据将被删除。其余下载将从 SwiftDL 中移除。");
 });
 
 test("catalog placeholders are identical in English and Chinese", () => {
