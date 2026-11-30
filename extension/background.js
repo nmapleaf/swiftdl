@@ -232,7 +232,7 @@ async function streamQualities(url) {
   const abs = (u) => new URL(u, url).href;
   // One playlist, no choices: download it as it is.
   if (!lines.some((l) => l.startsWith("#EXT-X-STREAM-INF"))) {
-    return [{ label: chrome.i18n.getMessage("original"), format: `hls|${url}|`, ext: "mp4", size: null }];
+    return [{ label: "Original", format: `hls|${url}|`, ext: "mp4", size: null }];
   }
   const audio = {};
   for (const l of lines.filter((l) => l.startsWith("#EXT-X-MEDIA") && /TYPE=AUDIO/i.test(l))) {
@@ -300,7 +300,7 @@ function dashQualities(xml, url) {
     ext: "mp4",
     size: secs ? Math.round(((v.bw + (a?.bw || 0)) * secs) / 8) : null,
   }));
-  if (a) list.push({ label: chrome.i18n.getMessage("audioOnly"), format: `dash|${url}||${a.id}`, ext: "m4a", size: secs ? Math.round((a.bw * secs) / 8) : null });
+  if (a) list.push({ label: "Audio only", format: `dash|${url}||${a.id}`, ext: "m4a", size: secs ? Math.round((a.bw * secs) / 8) : null });
   return list.length ? list : null;
 }
 

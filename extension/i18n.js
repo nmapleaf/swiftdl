@@ -3,7 +3,7 @@
 const msg = (key, substitutions) => chrome.i18n.getMessage(key, substitutions);
 
 function localize(root = document) {
-  root.documentElement.lang = chrome.i18n.getUILanguage();
+  root.documentElement.lang = msg("contentLanguage");
   root.querySelectorAll("[data-i18n]").forEach((el) => {
     el.textContent = msg(el.dataset.i18n);
   });

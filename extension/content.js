@@ -11,9 +11,9 @@
 
   const t = (key, substitutions) => chrome.i18n.getMessage(key, substitutions);
   // A reloaded extension invalidates i18n as well as messaging in old pages.
-  // Cache the short strings needed after a click; error prefixes are captured
-  // only when the runtime is still valid.
-  const cached = Object.fromEntries(["downloadVideo", "sending", "sent", "extensionUpdated"].map((key) => [key, t(key)]));
+  // Cache the short strings needed to build or recover the overlay after a
+  // reload; other messages are read only while the runtime is valid.
+  const cached = Object.fromEntries(["downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated"].map((key) => [key, t(key)]));
   const extensionUpdated = cached.extensionUpdated;
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
@@ -89,7 +89,7 @@
       .panel:not(.note) .msg { padding: 8px 8px 10px; color: #a4a8b1; }
       .msg.err { color: #f0b3ae; }
     </style>
-    <div class="wrap"><button class="btn" title="${t("downloadWith")}">${LOGO}<span>${t("downloadVideo")}</span><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg><svg class="tick" width="11" height="11" viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="panel"></div></div>`;
+    <div class="wrap"><button class="btn" title="${cached.downloadWith}">${LOGO}<span>${cached.downloadVideo}</span><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg><svg class="tick" width="11" height="11" viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="panel"></div></div>`;
     wrap = root.querySelector(".wrap");
     btn = root.querySelector(".btn");
     panel = root.querySelector(".panel");
@@ -193,8 +193,8 @@
     setOpen(true);
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch {
-      if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
+    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch (error) {
+      if (/context invalidated|receiving end does not exist/i.test(String(error?.message || error)) || !chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
       res = { items: [] };
     }
     // Any site: if the player loaded a stream (HLS or DASH), list its
@@ -202,6 +202,7 @@
     const hls = pickStream(res?.items || []);
     if (hls?.qualities?.length) { qualityMenu(hls.url, title(), hls.qualities); return; }
     if (hls && (await streamMenu(hls.url))) return;
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
     if (onVideoSite()) return grab(location.href, title());
     note(t("lookingForFiles"));
     const items = [...(res?.items || [])];
@@ -235,7 +236,6 @@
   function failure(error) {
     const text = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
     if (/context invalidated|receiving end does not exist/i.test(error) || !chrome.runtime?.id) return extensionUpdated;
-    if (!chrome.runtime?.id) return extensionUpdated;
     if (/host not found|not allowed/i.test(error)) return t("notSetUp");
     return t("couldNotTakeDownload", text(error) || t("noAnswer"));
   }
@@ -271,11 +271,12 @@
       if (hdr.length) list.push(entry(hdr, h, true, `bv*[height=${h}][dynamic_range~="HDR|HLG|DV"]+ba[ext=m4a]/bv*[height=${h}][dynamic_range~="HDR|HLG|DV"]+ba`));
       if (sdr.length || !hdr.length) list.push(entry(sdr.length ? sdr : at, h, false, plain));
     }
-    if (audios.length) list.push({ label: t("audioOnly"), format: "ba[ext=m4a]/ba", ext: m4a.length ? "m4a" : "webm", size: audioSize || null });
+    if (audios.length) list.push({ label: "Audio only", format: "ba[ext=m4a]/ba", ext: m4a.length ? "m4a" : "webm", size: audioSize || null });
     return list;
   }
   async function youtubeMenu() {
     const info = await askPage();
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
     if (!info?.id || info.live || !info.formats.length) return false;
     const qualities = ytQualities(info.formats);
     if (!qualities.length) return false;
@@ -289,7 +290,7 @@
   }
 
   function qualityMenu(url, name, qualities) {
-    const row = (q, i) => `<button class="qrow" data-q="${i}"><span>${q.label}</span><span class="sz">${q.size ? bytes(q.size) : ""}</span></button>`;
+    const row = (q, i) => `<button class="qrow" data-q="${i}"><span>${q.label === "Audio only" ? cached.audioOnly : q.label === "Original" ? cached.original : q.label}</span><span class="sz">${q.size ? bytes(q.size) : ""}</span></button>`;
     const audio = qualities.findIndex((q) => q.ext === "m4a" || q.ext === "webm");
     panel.classList.remove("note");
     panel.classList.add("q");
@@ -301,9 +302,13 @@
     }));
   }
   async function streamMenu(url) {
-    note(t("readingQualities"));
+    note(cached.readingQualities);
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch { res = null; }
+    try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
+      if (/context invalidated|receiving end does not exist/i.test(String(error?.message || error)) || !chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
+      res = null;
+    }
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
     if (!res?.qualities?.length) return false;
     qualityMenu(url, title(), res.qualities);
     return true;

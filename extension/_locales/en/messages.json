@@ -1,4 +1,5 @@
 {
+  "contentLanguage": { "message": "en", "description": "Language of the localized messages, after browser fallback" },
   "extensionName": { "message": "SwiftDL Integration", "description": "Extension name" },
   "extensionDescription": { "message": "Sends your downloads to SwiftDL for faster, resumable downloading, and adds a download button to videos.", "description": "Extension description" },
   "openApp": { "message": "Open SwiftDL", "description": "Open the desktop application" },
@@ -31,6 +32,7 @@
   "original": { "message": "Original", "description": "Original stream quality" },
   "stream": { "message": "Stream", "description": "HLS or DASH stream" },
   "thisVideo": { "message": "This video", "description": "Current page video" },
+  "page": { "message": "PAGE", "description": "Current page media badge" },
   "chooseQuality": { "message": "Choose the quality in SwiftDL", "description": "Desktop quality picker hint" },
   "lookingForFiles": { "message": "Looking for downloadable files…", "description": "Searching page media" },
   "pageMedia": { "message": "Video and audio on this page", "description": "Page media list heading" },

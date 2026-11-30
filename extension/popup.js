@@ -88,7 +88,7 @@ async function main() {
   if (stream) html += `<div class="m"><span class="tag stream">${stream.kind.toUpperCase()}</span><span class="mt"><b>${msg("stream")}</b><span>${msg("chooseQuality")}</span></span><button class="dl" data-stream title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
   // Video sites go through SwiftDL's quality picker, whatever the page loaded.
   if (host && VIDEO_SITE.test(host)) {
-    html = `<div class="m"><span class="tag">PAGE</span><span class="mt"><b>${msg("thisVideo")}</b><span>${msg("chooseQuality")}</span></span><button class="dl" data-page title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
+    html = `<div class="m"><span class="tag">${msg("page")}</span><span class="mt"><b>${msg("thisVideo")}</b><span>${msg("chooseQuality")}</span></span><button class="dl" data-page title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
   }
   $("media").innerHTML = html;
   $("found").hidden = !html;

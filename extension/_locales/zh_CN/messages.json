@@ -1,4 +1,5 @@
 {
+  "contentLanguage": { "message": "zh-CN", "description": "语言包实际内容的语言" },
   "extensionName": { "message": "SwiftDL 集成", "description": "扩展名称" },
   "extensionDescription": { "message": "将下载交给 SwiftDL，享受更快的多连接下载与断点续传，并为视频添加下载按钮。", "description": "扩展描述" },
   "openApp": { "message": "打开 SwiftDL", "description": "打开桌面应用" },
@@ -31,6 +32,7 @@
   "original": { "message": "原始画质", "description": "原始流清晰度" },
   "stream": { "message": "流媒体", "description": "HLS 或 DASH 流" },
   "thisVideo": { "message": "此视频", "description": "当前页面视频" },
+  "page": { "message": "页面", "description": "当前页面媒体标签" },
   "chooseQuality": { "message": "在 SwiftDL 中选择清晰度", "description": "桌面清晰度选择提示" },
   "lookingForFiles": { "message": "正在查找可下载的文件…", "description": "正在搜索页面媒体" },
   "pageMedia": { "message": "此页面的视频和音频", "description": "页面媒体列表标题" },
