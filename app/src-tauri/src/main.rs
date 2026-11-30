@@ -15,6 +15,7 @@ mod extract;
 mod ftp;
 mod rpc;
 mod grabber;
+mod i18n;
 mod metalink;
 mod stream;
 mod update;
@@ -42,12 +43,34 @@ pub fn main_zoom(app: &AppHandle, percent: u32) {
     }
 }
 
+/// Only the visible text changes: stable ids keep click dispatch, and retaining
+/// the items keeps the speed-limit checkmark.
+pub struct TrayLabels {
+    open: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+    no_limit: tauri::menu::CheckMenuItem<tauri::Wry>,
+}
+
+impl TrayLabels {
+    fn update(&self, language: &str) {
+        for (id, result) in [
+            ("open", self.open.set_text(i18n::saved_text(language, "tray.open"))),
+            ("quit", self.quit.set_text(i18n::saved_text(language, "tray.quit"))),
+            ("nolimit", self.no_limit.set_text(i18n::saved_text(language, "tray.noLimit"))),
+        ] {
+            if let Err(e) = result {
+                crate::log::line(&format!("could not update tray item {id}: {e}"));
+            }
+        }
+    }
+}
+
 /// SwiftDL lives in the tray like IDM: closing the main window keeps
 /// downloads (and browser integration) running.
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open SwiftDL", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit SwiftDL", true, None::<&str>)?;
-    let nolimit = tauri::menu::CheckMenuItem::with_id(app, "nolimit", "Ignore speed limit", true, false, None::<&str>)?;
+fn build_tray(app: &AppHandle, language: &str) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", i18n::saved_text(language, "tray.open"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", i18n::saved_text(language, "tray.quit"), true, None::<&str>)?;
+    let nolimit = tauri::menu::CheckMenuItem::with_id(app, "nolimit", i18n::saved_text(language, "tray.noLimit"), true, false, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &nolimit, &PredefinedMenuItem::separator(app)?, &quit])?;
     let mut tray = TrayIconBuilder::with_id("main").tooltip("SwiftDL").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
@@ -70,6 +93,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .build(app)?;
+    app.manage(TrayLabels { open, quit, no_limit: nolimit });
     Ok(())
 }
 
@@ -117,7 +141,7 @@ fn main() {
                 windows::polish(&main);
             }
             main_zoom(app.handle(), mgr.settings().ui_scale);
-            if let Err(e) = build_tray(app.handle()) {
+            if let Err(e) = build_tray(app.handle(), &mgr.settings().language) {
                 crate::log::line(&format!("tray icon not available: {e:#}"));
             }
             mgr.apply_autostart();
