@@ -40,23 +40,21 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
 
 /// Accept only an installer asset downloaded from this repository's Release.
 /// Checking the parsed URL also rejects lookalike hosts, prefixes and credentials.
-fn is_owned_asset(url: &str) -> bool {
+fn owned_asset(url: &str) -> Option<Url> {
     if url
         .bytes()
         .any(|byte| byte.is_ascii_control() || byte == b'\\' || byte == b'%')
     {
-        return false;
+        return None;
     }
-    let Ok(parsed) = Url::parse(url) else {
-        return false;
-    };
+    let parsed = Url::parse(url).ok()?;
     // Do not let the URL parser turn a different raw path into a trusted one.
     if parsed.as_str() != url {
-        return false;
+        return None;
     }
     let url = parsed;
     let expected = ["nmapleaf", "swiftdl", "releases", "download"];
-    url.scheme() == "https"
+    (url.scheme() == "https"
         && url.host() == Some(Host::Domain("github.com"))
         && url.port_or_known_default() == Some(443)
         && url.username().is_empty()
@@ -74,7 +72,12 @@ fn is_owned_asset(url: &str) -> bool {
                             .any(|byte| byte.is_ascii_control() || byte == b'%')
                 })
                 && path.next().is_none()
-        })
+        }))
+    .then_some(url)
+}
+
+fn is_owned_asset(url: &str) -> bool {
+    owned_asset(url).is_some()
 }
 
 /// This platform's installer among the release's assets.
@@ -148,10 +151,7 @@ pub async fn check(client: &Client) -> Result<Option<Update>> {
 /// the user's shortcuts, and `/R` starts SwiftDL again afterwards.
 #[cfg(windows)]
 pub async fn run_installer(client: &Client, url: &str) -> Result<()> {
-    let Some(url) = Url::parse(url)
-        .ok()
-        .filter(|url| is_owned_asset(url.as_str()))
-    else {
+    let Some(url) = owned_asset(url) else {
         bail!("refusing to install from an untrusted source");
     };
     let name = url
