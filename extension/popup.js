@@ -25,6 +25,7 @@ const VIDEO_SITE = /(^|\.)(youtube\.com|youtube-nocookie\.com|vimeo\.com|x\.com|
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 async function main() {
+  localize();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const settings = await chrome.storage.sync.get(DEFAULTS);
   // Only real websites get the per-site switch, not browser or extension pages.
@@ -44,18 +45,18 @@ async function main() {
 
   chrome.runtime.sendMessage({ type: "ping" }).then((r) => {
     $("status").className = `status ${r?.ok ? "ok" : "off"}`;
-    $("status").querySelector("span").textContent = r?.ok ? "Connected" : "Not connected";
+    $("status").querySelector("span").textContent = msg(r?.ok ? "connected" : "notConnected");
     $("missing").hidden = !!r?.ok;
     if (!r?.ok) {
       const e = String(r?.error || "");
-      // The browser's own words, in plain terms.
+      // The browser's own error text is preserved verbatim.
       $("why").textContent = /not found|forbidden|not allowed/i.test(e)
-        ? "This browser can't find SwiftDL's helper. Install SwiftDL with its installer (not just the .exe file), open it once, then reload this extension."
-        : e ? `The browser said: ${e}` : "Open the app once. If it's already open, restart the browser.";
+        ? msg("helperMissing")
+        : e ? msg("browserSaid", e) : msg("openOnce");
     }
     $("main").hidden = !r?.ok;
     $("open").hidden = !r?.ok;
-    if (r?.via === "port") $("status").querySelector("span").textContent = "Connected (port)";
+    if (r?.via === "port") $("status").querySelector("span").textContent = msg("connectedPort");
   });
 
   chrome.storage.local.get("api").then(({ api }) => {
@@ -68,7 +69,7 @@ async function main() {
     const secret = $("api-secret").value.trim();
     await chrome.storage.local.set({ api: secret ? { port, secret } : null });
     const r = await chrome.runtime.sendMessage({ type: "ping" });
-    $("api-msg").textContent = r?.ok ? "Connected" : (r?.error || "Not connected");
+    $("api-msg").textContent = r?.ok ? msg("connected") : (r?.error || msg("notConnected"));
     if (r?.ok) setTimeout(() => location.reload(), 600);
   };
 
@@ -82,12 +83,12 @@ async function main() {
   let html = files.map((m, i) => {
     const e = ext(m);
     const audio = /^audio/.test(m.mime) || /mp3|m4a|aac|ogg|opus|flac|wav/.test(e);
-    return `<div class="m"><span class="tag">${e.toUpperCase()}</span><span class="mt"><b>${audio ? "Audio" : "Video"}</b><span title="${esc(m.url)}">${m.size ? bytes(m.size) : esc(new URL(m.url).hostname)}</span></span><button class="dl" data-i="${i}" title="Download with SwiftDL">${DL_ICON}</button></div>`;
+    return `<div class="m"><span class="tag">${e.toUpperCase()}</span><span class="mt"><b>${audio ? msg("audio") : msg("video")}</b><span title="${esc(m.url)}">${m.size ? bytes(m.size) : esc(new URL(m.url).hostname)}</span></span><button class="dl" data-i="${i}" title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
   }).join("");
-  if (stream) html += `<div class="m"><span class="tag stream">${stream.kind.toUpperCase()}</span><span class="mt"><b>Stream</b><span>Choose the quality in SwiftDL</span></span><button class="dl" data-stream title="Download with SwiftDL">${DL_ICON}</button></div>`;
+  if (stream) html += `<div class="m"><span class="tag stream">${stream.kind.toUpperCase()}</span><span class="mt"><b>${msg("stream")}</b><span>${msg("chooseQuality")}</span></span><button class="dl" data-stream title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
   // Video sites go through SwiftDL's quality picker, whatever the page loaded.
   if (host && VIDEO_SITE.test(host)) {
-    html = `<div class="m"><span class="tag">PAGE</span><span class="mt"><b>This video</b><span>Choose the quality in SwiftDL</span></span><button class="dl" data-page title="Download with SwiftDL">${DL_ICON}</button></div>`;
+    html = `<div class="m"><span class="tag">PAGE</span><span class="mt"><b>${msg("thisVideo")}</b><span>${msg("chooseQuality")}</span></span><button class="dl" data-page title="${msg("downloadWith")}">${DL_ICON}</button></div>`;
   }
   $("media").innerHTML = html;
   $("found").hidden = !html;
