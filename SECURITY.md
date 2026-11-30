@@ -5,11 +5,10 @@ disk, so we take security reports seriously.
 
 ## Reporting a vulnerability
 
-Please **don't open a public issue**. Contact the repository owner privately
-through the [nmapleaf GitHub profile](https://github.com/nmapleaf), using an
-available private contact method there. Include steps to reproduce, the
-affected version and the impact you expect. Do not include exploit details in
-a public issue or discussion.
+Please **don't open a public issue**. Private vulnerability reporting is not
+currently enabled for this repository. A private reporting channel will be
+published here when it is available. Until then, do not include exploit
+details in a public issue or discussion.
 
 We aim to acknowledge reports within a few days and to ship a fix or
 mitigation as soon as we can, crediting you if you want.
