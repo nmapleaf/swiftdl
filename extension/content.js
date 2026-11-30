@@ -11,7 +11,10 @@
 
   const t = (key, substitutions) => chrome.i18n.getMessage(key, substitutions);
   // A reloaded extension invalidates i18n as well as messaging in old pages.
-  const extensionUpdated = t("extensionUpdated");
+  // Cache the short strings needed after a click; error prefixes are captured
+  // only when the runtime is still valid.
+  const cached = Object.fromEntries(["downloadVideo", "sending", "sent", "extensionUpdated"].map((key) => [key, t(key)]));
+  const extensionUpdated = cached.extensionUpdated;
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
     if (e.altKey && e.target.closest?.("a[href]")) chrome.runtime.sendMessage({ type: "bypass" }).catch(() => {});
@@ -109,7 +112,7 @@
   }
   // The button says what is happening itself; "Sent" gets a tick.
   function label(text, done = false) {
-    btn.querySelector("span").textContent = text || t("downloadVideo");
+    btn.querySelector("span").textContent = text || cached.downloadVideo;
     btn.classList.toggle("done", done);
   }
 
@@ -185,11 +188,15 @@
 
   async function toggle() {
     if (open) { setOpen(false); return; }
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
     panel.classList.remove("q", "note");
     setOpen(true);
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch { res = { items: [] }; }
+    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch {
+      if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
+      res = { items: [] };
+    }
     // Any site: if the player loaded a stream (HLS or DASH), list its
     // qualities now. The oldest one is the main playlist with every quality.
     const hls = pickStream(res?.items || []);
@@ -228,6 +235,7 @@
   function failure(error) {
     const text = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
     if (/context invalidated|receiving end does not exist/i.test(error) || !chrome.runtime?.id) return extensionUpdated;
+    if (!chrome.runtime?.id) return extensionUpdated;
     if (/host not found|not allowed/i.test(error)) return t("notSetUp");
     return t("couldNotTakeDownload", text(error) || t("noAnswer"));
   }
@@ -304,11 +312,11 @@
   async function grab(url, filename, extra = {}) {
     // Close the menu; the button itself reports progress.
     setOpen(false);
-    label(t("sending"));
+    label(cached.sending);
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (e) { res = { ok: false, error: String(e?.message || e) }; }
     if (res?.ok) {
-      label(t("sent"), true);
+      label(cached.sent, true);
       setTimeout(() => { label(); scheduleHide(); }, 1800);
     } else {
       label();
