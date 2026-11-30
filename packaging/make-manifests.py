@@ -2,7 +2,7 @@
 
     python packaging/make-manifests.py v0.3.5
 
-winget: packaging/out/winget/manifests/h/harshsinghsv/SwiftDL/<version>/  (submit with `wingetcreate submit`
+winget: packaging/out/winget/manifests/n/nmapleaf/SwiftDL/<version>/  (submit with `wingetcreate submit`
 or a pull request to microsoft/winget-pkgs)
 Homebrew: packaging/out/homebrew/Casks/swiftdl.rb  (put it in a tap such as harshsinghsv/homebrew-swiftdl)
 
@@ -11,7 +11,7 @@ The file hashes come from GitHub, which records a SHA-256 for every release file
 import json, subprocess, sys
 from pathlib import Path
 
-REPO = "harshsinghsv/swiftdl"
+REPO = "nmapleaf/swiftdl"
 tag = sys.argv[1] if len(sys.argv) > 1 else "latest"
 args = ["gh", "api", f"repos/{REPO}/releases/" + ("latest" if tag == "latest" else f"tags/{tag}")]
 rel = json.loads(subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
@@ -43,11 +43,11 @@ for arch, suffixes in (("x64", ("_x64-setup.exe",)), ("arm64", ("_arm64_installe
   InstallerSha256: {sha(a).upper()}""")
 if not installers:
     sys.exit("no Windows installer in this release")
-w = out / "winget" / "manifests" / "h" / "harshsinghsv" / "SwiftDL" / version
+w = out / "winget" / "manifests" / "n" / "nmapleaf" / "SwiftDL" / version
 w.mkdir(parents=True, exist_ok=True)
-ident = f"PackageIdentifier: harshsinghsv.SwiftDL\nPackageVersion: {version}\n"
-(w / "harshsinghsv.SwiftDL.yaml").write_text(ident + "DefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.6.0\n", encoding="utf-8")
-(w / "harshsinghsv.SwiftDL.installer.yaml").write_text(
+ident = f"PackageIdentifier: nmapleaf.SwiftDL\nPackageVersion: {version}\n"
+(w / "nmapleaf.SwiftDL.yaml").write_text(ident + "DefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.6.0\n", encoding="utf-8")
+(w / "nmapleaf.SwiftDL.installer.yaml").write_text(
     ident + f"""InstallerType: nullsoft
 Scope: user
 InstallModes:
@@ -61,14 +61,14 @@ UpgradeBehavior: install
 ReleaseDate: {date}
 Installers:
 """ + "\n".join(installers) + "\nManifestType: installer\nManifestVersion: 1.6.0\n", encoding="utf-8")
-(w / "harshsinghsv.SwiftDL.locale.en-US.yaml").write_text(
+(w / "nmapleaf.SwiftDL.locale.en-US.yaml").write_text(
     ident + """PackageLocale: en-US
 Publisher: Harsh Singh
 PublisherUrl: https://github.com/harshsinghsv
 PackageName: SwiftDL
 PackageUrl: https://swiftdl.harshhh.me
 License: MIT
-LicenseUrl: https://github.com/harshsinghsv/swiftdl/blob/main/LICENSE
+LicenseUrl: https://github.com/nmapleaf/swiftdl/blob/main/LICENSE
 ShortDescription: Fast, resumable download manager with a browser extension
 Description: SwiftDL splits each download across many connections, resumes after crashes or network drops, catches downloads from your browser, and downloads video streams.
 Moniker: swiftdl

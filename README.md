@@ -8,8 +8,8 @@
 
 The free, open-source download manager for Windows, macOS and Linux.
 
-[![Latest release](https://img.shields.io/github/v/release/harshsinghsv/swiftdl?style=flat-square&color=007aff&label=release)](https://github.com/harshsinghsv/swiftdl/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/harshsinghsv/swiftdl/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/harshsinghsv/swiftdl/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/nmapleaf/swiftdl?style=flat-square&color=007aff&label=release)](https://github.com/nmapleaf/swiftdl/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/nmapleaf/swiftdl/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/nmapleaf/swiftdl/actions/workflows/ci.yml)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555?style=flat-square)](#download)
 [![Built with Rust and Tauri](https://img.shields.io/badge/built_with-Rust_%2B_Tauri-dea584?style=flat-square&logo=rust&logoColor=white)](#how-it-works)
 [![MIT license](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
@@ -23,7 +23,7 @@ The free, open-source download manager for Windows, macOS and Linux.
 <br />
 <br />
 
-<a href="https://github.com/harshsinghsv/swiftdl/releases/latest"><img src="https://img.shields.io/badge/Download_SwiftDL-18181b?style=for-the-badge" alt="Download SwiftDL" height="40" /></a>
+<a href="https://github.com/nmapleaf/swiftdl/releases/latest"><img src="https://img.shields.io/badge/Download_SwiftDL-18181b?style=for-the-badge" alt="Download SwiftDL" height="40" /></a>
 
 [Why SwiftDL](#your-browser-is-the-bottleneck) · [Download](#download) · [Features](#features) · [How it works](#how-it-works) · [Browser extension](#browser-extension) · [FAQ](#faq) · [Build from source](#build-from-source)
 
@@ -59,15 +59,15 @@ Everything lands in one place: live speed, every connection, queue, pause and re
 
 | Platform | Installer |
 | --- | --- |
-| **Windows** 10 and 11 | [`SwiftDL_x.y.z_x64-setup.exe`](https://github.com/harshsinghsv/swiftdl/releases/latest), installs per user, no admin rights needed |
-| **Windows on ARM** (experimental) | [`SwiftDL_x.y.z_arm64_installer.exe`](https://github.com/harshsinghsv/swiftdl/releases/latest) |
-| **macOS** (Apple silicon and Intel) | [`SwiftDL_x.y.z_universal.dmg`](https://github.com/harshsinghsv/swiftdl/releases/latest) |
-| **Linux** | [`.AppImage`, `.deb` or `.rpm`](https://github.com/harshsinghsv/swiftdl/releases/latest) |
+| **Windows** 10 and 11 | [`SwiftDL_x.y.z_x64-setup.exe`](https://github.com/nmapleaf/swiftdl/releases/latest), installs per user, no admin rights needed |
+| **Windows on ARM** (experimental) | [`SwiftDL_x.y.z_arm64_installer.exe`](https://github.com/nmapleaf/swiftdl/releases/latest) |
+| **macOS** (Apple silicon and Intel) | [`SwiftDL_x.y.z_universal.dmg`](https://github.com/nmapleaf/swiftdl/releases/latest) |
+| **Linux** | [`.AppImage`, `.deb` or `.rpm`](https://github.com/nmapleaf/swiftdl/releases/latest) |
 
 Then add the [browser extension](#browser-extension) so SwiftDL can catch your downloads. SwiftDL starts quietly in the tray when you sign in, so the extension always has it to hand downloads to (turn this off in **Settings → General**). It tells you when a new version is out, and on Windows installs it for you.
 
 > [!NOTE]
-> The official source for SwiftDL is [github.com/harshsinghsv/swiftdl](https://github.com/harshsinghsv/swiftdl). Download installers only from its [Releases page](https://github.com/harshsinghsv/swiftdl/releases).
+> The official source for SwiftDL is [github.com/nmapleaf/swiftdl](https://github.com/nmapleaf/swiftdl). Download installers only from its [Releases page](https://github.com/nmapleaf/swiftdl/releases).
 
 ## Features
 
@@ -208,7 +208,7 @@ The SwiftDL extension works in **Chrome, Edge, Brave, Vivaldi and Firefox**, and
 3. Click **Load unpacked**.
 4. Choose SwiftDL's extension folder. The **Open extension folder** button takes you there. On Windows it's `%LOCALAPPDATA%\SwiftDL\extension`.
 
-Use that folder rather than a copy: it stays in place while SwiftDL is installed and is refreshed when SwiftDL updates. If you don't have the app installed, `swiftdl-extension.zip` on the [latest release](https://github.com/harshsinghsv/swiftdl/releases/latest) has the same files.
+Use that folder rather than a copy: it stays in place while SwiftDL is installed and is refreshed when SwiftDL updates. If you don't have the app installed, `swiftdl-extension.zip` on the [latest release](https://github.com/nmapleaf/swiftdl/releases/latest) has the same files.
 
 **Portable copy, or SwiftDL running as administrator?** The extension normally reaches SwiftDL through a helper that the installer registers with your browser. Where that isn't possible, turn on **Remote control** in SwiftDL's Settings and enter its port and secret under **Connect through a port instead** in the extension's popup.
 
@@ -269,7 +269,7 @@ Use **Apps & features** on Windows (or remove the app on macOS and Linux). The u
 You need [Rust](https://rustup.rs) and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
 
 ```bash
-git clone https://github.com/harshsinghsv/swiftdl
+git clone https://github.com/nmapleaf/swiftdl
 cd swiftdl
 cargo install tauri-cli --version "^2" --locked
 cargo test --workspace

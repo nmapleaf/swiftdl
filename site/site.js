@@ -1,7 +1,7 @@
 // Shared by every page: release data from GitHub, OS detection, and the
 // small interactions (header border, reveal on scroll, benchmark bars).
 
-const REPO = "harshsinghsv/swiftdl";
+const REPO = "nmapleaf/swiftdl";
 const GITHUB = `https://github.com/${REPO}`;
 
 // Used when the GitHub API can't be reached (offline, rate limited), so the

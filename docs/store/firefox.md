@@ -45,13 +45,13 @@ What the add-on does:
 https://swiftdl.harshhh.me. The add-on talks only to the app on your own
 computer (native messaging); nothing is sent to any server.
 
-Open source (MIT): https://github.com/harshsinghsv/swiftdl
+Open source (MIT): https://github.com/nmapleaf/swiftdl
 
 **Categories:** Download Management
 
 **Tags:** download manager, downloads, download accelerator, video downloader, torrent
 
-**Support email or website:** https://github.com/harshsinghsv/swiftdl/issues
+**Support email or website:** https://github.com/nmapleaf/swiftdl/issues
 
 **Homepage:** https://swiftdl.harshhh.me
 
@@ -84,7 +84,7 @@ files you chose. There are no analytics, accounts or telemetry.
 ## Notes to reviewer
 
 SwiftDL Integration is the browser half of SwiftDL, an open-source desktop
-download manager (https://github.com/harshsinghsv/swiftdl). The add-on's code
+download manager (https://github.com/nmapleaf/swiftdl). The add-on's code
 is in `extension/`; it is plain JavaScript with no build step, minification or
 remote code, so the uploaded files are the source.
 
@@ -109,7 +109,7 @@ root and sends magnet-link clicks to the app. `innerHTML` is only used to build
 the add-on's own markup from escaped values.
 
 To test: install SwiftDL for Windows, macOS or Linux from
-https://github.com/harshsinghsv/swiftdl/releases/latest and open it once (it
+https://github.com/nmapleaf/swiftdl/releases/latest and open it once (it
 registers the native messaging host for Firefox). Then start any download in
 Firefox: SwiftDL opens a "New download" window. Without the app, the add-on
 leaves downloads to Firefox and its popup says SwiftDL can't be reached.
