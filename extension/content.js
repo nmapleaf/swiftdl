@@ -13,11 +13,12 @@
   // A reloaded extension invalidates i18n as well as messaging in old pages.
   // Cache the short strings needed to build or recover the overlay after a
   // reload; other messages are read only while the runtime is valid.
-  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated"].map((key) => [key, t(key)]));
+  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated", "responseLost"].map((key) => [key, t(key)]));
   const extensionUpdated = cached.extensionUpdated;
   // A worker restart can close the response channel just before runtime.id is
-  // cleared. This is a lost extension response, not an empty media result.
-  const contextLost = (error) => /context invalidated|receiving end does not exist|message channel closed before a response was received/i.test(String(error?.message || error)) || !chrome.runtime?.id;
+  // cleared. The channel alone does not prove that this page is stale.
+  const contextLost = (error) => /context invalidated/i.test(String(error?.message || error)) || !chrome.runtime?.id;
+  const responseLost = (error) => contextLost(error) || /message channel closed before a response was received|receiving end does not exist/i.test(String(error?.message || error));
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
     if (e.altKey && e.target.closest?.("a[href]")) chrome.runtime.sendMessage({ type: "bypass" }).catch(() => {});
@@ -198,7 +199,7 @@
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch (error) {
-      if (contextLost(error)) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
+      if (responseLost(error)) { note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`); setOpen(true); return; }
       res = { items: [] };
     }
     // Any site: if the player loaded a stream (HLS or DASH), list its
@@ -309,7 +310,7 @@
     note(cached.readingQualities);
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
-      if (contextLost(error)) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
+      if (responseLost(error)) { note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`); setOpen(true); return true; }
       res = null;
     }
     if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }

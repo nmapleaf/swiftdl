@@ -41,6 +41,7 @@
   "sending": { "message": "Sending…", "description": "Sending download to desktop" },
   "sent": { "message": "Sent", "description": "Download sent to desktop" },
   "extensionUpdated": { "message": "SwiftDL's extension was updated. Reload this page and try again.", "description": "Old content script recovery instruction" },
+  "responseLost": { "message": "The extension didn't answer. Try again; if it still doesn't respond, reload this page.", "description": "Background response channel closed without confirmed context invalidation" },
   "notSetUp": { "message": "SwiftDL isn't set up in this browser yet. Open the SwiftDL app once, then try again.", "description": "Native helper setup error" },
   "couldNotTakeDownload": { "message": "SwiftDL couldn't take this download: $ERROR$.", "description": "Desktop refused download; original error follows", "placeholders": { "error": { "content": "$1", "example": "Connection refused" } } },
   "noAnswer": { "message": "no answer from the app", "description": "No response from desktop application" },
