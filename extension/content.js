@@ -15,6 +15,9 @@
   // reload; other messages are read only while the runtime is valid.
   const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated"].map((key) => [key, t(key)]));
   const extensionUpdated = cached.extensionUpdated;
+  // A worker restart can close the response channel just before runtime.id is
+  // cleared. This is a lost extension response, not an empty media result.
+  const contextLost = (error) => /context invalidated|receiving end does not exist|message channel closed before a response was received/i.test(String(error?.message || error)) || !chrome.runtime?.id;
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
     if (e.altKey && e.target.closest?.("a[href]")) chrome.runtime.sendMessage({ type: "bypass" }).catch(() => {});
@@ -195,7 +198,7 @@
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch (error) {
-      if (/context invalidated|receiving end does not exist/i.test(String(error?.message || error)) || !chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
+      if (contextLost(error)) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
       res = { items: [] };
     }
     // Any site: if the player loaded a stream (HLS or DASH), list its
@@ -236,7 +239,7 @@
   // already open until they're reloaded.
   function failure(error) {
     const text = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-    if (/context invalidated|receiving end does not exist/i.test(error) || !chrome.runtime?.id) return extensionUpdated;
+    if (contextLost(error)) return extensionUpdated;
     if (/host not found|not allowed/i.test(error)) return t("notSetUp");
     return t("couldNotTakeDownload", text(error) || t("noAnswer"));
   }
@@ -306,7 +309,7 @@
     note(cached.readingQualities);
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
-      if (/context invalidated|receiving end does not exist/i.test(String(error?.message || error)) || !chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
+      if (contextLost(error)) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
       res = null;
     }
     if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
