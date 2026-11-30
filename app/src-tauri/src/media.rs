@@ -1402,32 +1402,56 @@ fn destination_is_original(original: &PreparedFile) -> std::io::Result<bool> {
 
 #[cfg(windows)]
 fn destination_is_original(original: &PreparedFile) -> std::io::Result<bool> {
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx,
     };
-    fn id(file: &std::fs::File) -> std::io::Result<FILE_ID_INFO> {
-        let mut id = FILE_ID_INFO::default();
-        // FILE_ID_INFO is repr(C), sized exactly for this Win32 query.
+
+    #[derive(PartialEq)]
+    enum Id {
+        Wide(u64, [u8; 16]),
+        Legacy(u32, u64),
+    }
+    fn id(file: &std::fs::File) -> std::io::Result<Id> {
+        let handle = file.as_raw_handle();
+        let mut wide = FILE_ID_INFO::default();
+        // These are repr(C) output buffers of exactly the documented size;
+        // both handles stay open until the comparison is finished.
         let ok = unsafe {
             GetFileInformationByHandleEx(
-                file.as_raw_handle() as _,
+                handle as _,
                 FileIdInfo,
-                (&mut id as *mut FILE_ID_INFO).cast(),
+                (&mut wide as *mut FILE_ID_INFO).cast(),
                 std::mem::size_of::<FILE_ID_INFO>() as u32,
             )
         };
-        if ok == 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(id)
+        if ok != 0 {
+            return Ok(Id::Wide(wide.VolumeSerialNumber, wide.FileId.Identifier));
         }
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error().map(|e| e as u32),
+            Some(ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+        ) {
+            return Err(error);
+        }
+        legacy_id(handle)
     }
-    let original_id = id(&original.file)?;
+    fn legacy_id(handle: RawHandle) -> std::io::Result<Id> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // FAT32/exFAT have no 128-bit ID; their documented 64-bit fallback
+        // is still useful for detecting a replacement during this operation.
+        let ok = unsafe { GetFileInformationByHandle(handle as _, &mut info) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+        Ok(Id::Legacy(info.dwVolumeSerialNumber, index))
+    }
     let path = std::fs::File::open(&original.dest)?;
-    let path_id = id(&path)?;
-    Ok(path_id.VolumeSerialNumber == original_id.VolumeSerialNumber
-        && path_id.FileId.Identifier == original_id.FileId.Identifier)
+    Ok(id(&path)? == id(&original.file)?)
 }
 
 /// The formats a quality choice means, picked from a saved lookup the same
