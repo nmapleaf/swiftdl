@@ -304,6 +304,7 @@ impl<R: Runtime> DownloadManager<R> {
                         PathBuf::from(state),
                     ]
                 })
+                .map(|p| path_key(&p))
                 .collect();
             let path = available_dest(&req.dir, &filename, &occupied);
             let id = g.next_id;
@@ -1588,6 +1589,15 @@ fn plain_name(name: &str) -> String {
 
 /// Reserves a fresh path for a new queue item. Unlike `resolve_dest`, a new
 /// ID never adopts an orphaned or another item's partial download.
+/// Windows' default folders are case-insensitive even though PathBuf's Eq
+/// is not. Reserve queue paths with the same case semantics as that folder.
+fn path_key(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    return PathBuf::from(path.to_string_lossy().to_lowercase());
+    #[cfg(not(windows))]
+    path.to_path_buf()
+}
+
 fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> PathBuf {
     let base = dir.join(filename);
     let stem = base.file_stem().unwrap_or_default().to_string_lossy();
@@ -1606,9 +1616,9 @@ fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> Pa
         .find(|path| {
             let mut state = path.as_os_str().to_owned();
             state.push(".swiftdl");
-            !occupied.contains(path)
-                && !occupied.contains(&swiftdl_engine::part_path(path))
-                && !occupied.contains(&PathBuf::from(&state))
+            !occupied.contains(&path_key(path))
+                && !occupied.contains(&path_key(&swiftdl_engine::part_path(path)))
+                && !occupied.contains(&path_key(&PathBuf::from(&state)))
                 && !path.exists()
                 && !swiftdl_engine::part_path(path).exists()
                 && !PathBuf::from(state).exists()
@@ -1839,6 +1849,17 @@ mod lock_regression_tests {
             dir.join("b (1).bin")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn queue_path_keys_respect_windows_case_insensitive_folders() {
+        let dir = Path::new("C:\\Downloads");
+        let occupied: HashSet<PathBuf> = [path_key(&dir.join("a.bin"))].into_iter().collect();
+        assert_ne!(
+            available_dest(dir, "A.BIN.PART", &occupied),
+            dir.join("a.bin.part")
+        );
     }
 
     #[test]

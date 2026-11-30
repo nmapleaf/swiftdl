@@ -12,6 +12,9 @@ pub struct SavedState {
     pub size: u64,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    /// The resource URL after redirects. Older records have no proof of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
     /// Remaining `[pos, end)` ranges. Everything outside them is on disk.
     pub segments: Vec<(u64, u64)>,
 }

@@ -276,6 +276,7 @@ async fn download_segmented(
             size,
             etag: remote.etag.clone(),
             last_modified: remote.last_modified.clone(),
+            final_url: Some(remote.url.clone()),
             segments: vec![],
         };
         let shared = shared.clone();
@@ -599,6 +600,11 @@ pub fn saved_match_for_url(
         return None;
     }
     let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
+    // The entry URL can redirect to a different resource. Only a record
+    // written by this version proves the old final resource identity.
+    if !token_refresh(s.final_url.as_deref()?, &remote.url) {
+        return None;
+    }
     let size = remote.size?;
     if s.size != size || !remote.resumable {
         return None;
@@ -637,6 +643,7 @@ mod rebase_tests {
             size: 100,
             etag: Some("e".into()),
             last_modified: None,
+            final_url: None,
             segments: vec![(40, 100)],
         };
         state.save(&append_ext(&dest, "swiftdl")).unwrap();
@@ -673,6 +680,7 @@ mod rebase_tests {
                 size: 100,
                 etag: etag.map(Into::into),
                 last_modified: None,
+                final_url: Some(old_url.into()),
                 segments: vec![(40, 100)],
             }
             .save(&append_ext(&dest, "swiftdl"))
@@ -723,6 +731,7 @@ mod rebase_tests {
             size: 100,
             etag: None,
             last_modified: dated.last_modified.clone(),
+            final_url: Some(old_url.into()),
             segments: vec![(40, 100)],
         };
         same_date.save(&append_ext(&dest, "swiftdl")).unwrap();
@@ -735,13 +744,13 @@ mod rebase_tests {
         let mut other = remote(100, Some("e1"));
         other.url = "https://other.invalid/f?token=new".into();
         assert_eq!(
-            saved_match_for_url(&dest, &other, old_url, &other.url),
+            matches(&dest, &other),
             None,
             "an ETag is not globally unique"
         );
         other.url = "https://x/another-file?token=new".into();
         assert_eq!(
-            saved_match_for_url(&dest, &other, old_url, &other.url),
+            matches(&dest, &other),
             None,
             "a different resource path is not a token refresh"
         );
@@ -765,9 +774,36 @@ mod rebase_tests {
         );
         resource.url = "https://x/f?token=new".into();
         assert_eq!(
-            saved_match_for_url(&dest, &resource, "https://x/f?token=old", &resource.url),
+            matches(&dest, &resource),
             Some(true),
             "a recognized one-token refresh with matching bytes validators"
+        );
+        let redirected = SavedState {
+            final_url: Some("https://x/f?token=old".into()),
+            ..SavedState::load(&append_ext(&dest, "swiftdl")).unwrap()
+        };
+        redirected.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &resource),
+            Some(true),
+            "the probe records and verifies the final resource URL"
+        );
+        let mut moved = resource.clone();
+        moved.url = "https://x/another-file?token=new".into();
+        assert_eq!(
+            matches(&dest, &moved),
+            None,
+            "the same entry URL must not hide a redirect to another resource"
+        );
+        let legacy = SavedState {
+            final_url: None,
+            ..redirected
+        };
+        legacy.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &resource),
+            None,
+            "legacy records without a final resource do not auto-continue"
         );
         let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
         assert_eq!(
@@ -838,6 +874,7 @@ mod rebase_tests {
                 etag: None,
                 last_modified: (label == "same timestamp")
                     .then(|| "Mon, 30 Nov 2026 00:00:00 GMT".into()),
+                final_url: None,
                 segments: vec![(32, new.len() as u64)],
             };
             state.save(&append_ext(&dest, "swiftdl")).unwrap();

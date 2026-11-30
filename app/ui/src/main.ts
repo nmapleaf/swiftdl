@@ -1345,8 +1345,10 @@ function renderPhoneDialog() {
       const session = settingsRequest;
       const request = ++phoneRequest;
       const link: PhoneLink = await invoke("connect_phone");
-      if (request !== phoneRequest) return;
-      phoneDialog = link;
+      // The enable action already changed the backend. A closed child only
+      // suppresses child rendering; the still-open parent must not undo it.
+      if (session !== settingsRequest || !$("dlg-settings").open) return;
+      if (request === phoneRequest) phoneDialog = link;
       const s = (await invoke("get_state")).settings;
       // A completed pairing syncs only the same Settings session. Closing
       // the child keeps the parent draft in step; closing Settings retires
@@ -1403,16 +1405,17 @@ async function showAi(enable = false) {
   const session = settingsRequest;
   const request = ++aiRequest;
   const setup: AiSetup = await invoke("ai_setup", { enable });
-  if (request !== aiRequest || !$("dlg-settings").open) return;
-  aiDialog = setup;
+  if (session !== settingsRequest || !$("dlg-settings").open) return;
+  if (request === aiRequest) aiDialog = setup;
   if (enable) {
     const s = (await invoke("get_state")).settings;
     // Only a real enable action changes the parent draft. Reading the guide
     // must not erase a port/secret the user is still editing.
-    if (request !== aiRequest || session !== settingsRequest) return;
+    if (session !== settingsRequest || !$("dlg-settings").open) return;
     state.settings = s;
     renderSpeedSettings();
   }
+  if (request !== aiRequest) return;
   renderAiDialog();
   const dlg = $("dlg-ai");
   if (!dlg.open) dlg.showModal();

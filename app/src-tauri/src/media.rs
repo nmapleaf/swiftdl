@@ -1201,10 +1201,9 @@ async fn finish(
     let staged = tmp.join(dest.file_name().unwrap_or_default());
     // A filesystem watch is advisory rather than an atomic lock: no rename,
     // link or exclusive-open flag can stop another program replacing dest.
-    // Take a snapshot with the observed inode/size; commit revalidates it.
+    // Copy from the same open handle that commit writes through.
     let prepared = std::fs::create_dir(&tmp)
-        .and_then(|_| std::fs::metadata(&dest))
-        .and_then(|meta| std::fs::copy(&dest, &staged).map(|_| meta));
+        .and_then(|_| prepare_original(&dest, &staged, &tmp.join("original")));
     if let Err(e) = prepared {
         crate::log::line(&format!(
             "extras for {}: couldn't isolate the video: {e}",
@@ -1268,16 +1267,9 @@ async fn finish(
             dest.display()
         ));
     }
-    // Commit only a successful post-process. On Unix rename atomically
-    // replaces the original. Windows cannot rename over an existing file, so
-    // keep its backup until the processed copy is safely in place.
+    // Commit only a successful post-process, through the original handle.
     let restored = if succeeded && !cancel.is_cancelled() {
-        commit_extras(
-            &staged,
-            &dest,
-            &tmp.join("original"),
-            prepared.as_ref().unwrap(),
-        )
+        commit_extras(&staged, &tmp.join("original"), prepared.unwrap())
     } else {
         Ok(false)
     };
@@ -1310,61 +1302,71 @@ async fn finish(
     }
 }
 
-/// The same completed file, not just the same path. Metadata is advisory
-/// against an ordinary in-place edit; platform file identity also catches a
-/// replacement at the destination before any commit is attempted.
-fn same_file(meta: &std::fs::Metadata, dest: &Path) -> std::io::Result<bool> {
-    let current = std::fs::metadata(dest)?;
-    if current.len() != meta.len() || current.modified().ok() != meta.modified().ok() {
+/// Keep the original open throughout preparation and commit. The handle is
+/// the identity check: replacing the destination path cannot redirect our
+/// write into the user's new file. This works on stable Rust on every OS.
+struct PreparedFile {
+    file: std::fs::File,
+    meta: std::fs::Metadata,
+    dest: PathBuf,
+}
+
+fn prepare_original(dest: &Path, staged: &Path, backup: &Path) -> std::io::Result<PreparedFile> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dest)?;
+    let meta = file.metadata()?;
+    for path in [staged, backup] {
+        file.seek(SeekFrom::Start(0))?;
+        let mut copy = std::fs::File::create(path)?;
+        std::io::copy(&mut file, &mut copy)?;
+    }
+    Ok(PreparedFile {
+        file,
+        meta,
+        dest: dest.to_path_buf(),
+    })
+}
+
+/// Write through the already-open original handle, never rename over a path.
+/// A replacement installed before or during this commit therefore survives.
+fn commit_extras(
+    staged: &Path,
+    backup: &Path,
+    mut original: PreparedFile,
+) -> std::io::Result<bool> {
+    use std::io::{Seek, SeekFrom, Write};
+    let current = original.file.metadata()?;
+    if current.len() != original.meta.len()
+        || current.modified().ok() != original.meta.modified().ok()
+    {
         return Ok(false);
     }
+    original.file.set_len(0)?;
+    original.file.seek(SeekFrom::Start(0))?;
+    let mut processed = std::fs::File::open(staged)?;
+    if let Err(error) = std::io::copy(&mut processed, &mut original.file) {
+        // Best-effort restoration through the same stable file handle.
+        if let Ok(mut saved) = std::fs::File::open(backup) {
+            let _ = original.file.set_len(0);
+            let _ = original.file.seek(SeekFrom::Start(0));
+            let _ = std::io::copy(&mut saved, &mut original.file);
+        }
+        return Err(error);
+    }
+    original.file.flush()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        return Ok(current.dev() == meta.dev() && current.ino() == meta.ino());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        return Ok(current.file_index() == meta.file_index()
-            && current.volume_serial_number() == meta.volume_serial_number());
-    }
-    #[allow(unreachable_code)]
-    Ok(true)
-}
-
-/// Returns true only when the processed copy replaced the finished download.
-/// The original is not removed on failure and is restored if the second
-/// rename fails on Windows.
-fn commit_extras(
-    staged: &Path,
-    dest: &Path,
-    backup: &Path,
-    original: &std::fs::Metadata,
-) -> std::io::Result<bool> {
-    if !same_file(original, dest)? {
-        return Ok(false);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = backup;
-        std::fs::rename(staged, dest)?;
-        return Ok(true);
-    }
-    #[cfg(windows)]
-    {
-        std::fs::rename(dest, backup)?;
-        match std::fs::rename(staged, dest) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(backup);
-                Ok(true)
-            }
-            Err(e) => {
-                let _ = std::fs::rename(backup, dest);
-                Err(e)
-            }
+        let current = std::fs::metadata(&original.dest)?;
+        if current.dev() != original.meta.dev() || current.ino() != original.meta.ino() {
+            // We updated the original inode, not the replacement at the path.
+            return Ok(false);
         }
     }
+    Ok(true)
 }
 
 /// The formats a quality choice means, picked from a saved lookup the same
@@ -1901,7 +1903,9 @@ mod tests {
             "#!/bin/sh\nsleep 1\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nprintf 'processed video' > \"$out\"\nexit 0\n",
         );
         let dest = job.dest.clone();
-        let replacement = dest.clone();
+        let replacement = dest.with_extension("new");
+        std::fs::write(&replacement, b"another user's new file").unwrap();
+        let target = dest.clone();
         let (out, _) = tauri::async_runtime::block_on(async {
             let progress = Arc::new(Progress::default());
             let cancel = CancellationToken::new();
@@ -1910,7 +1914,8 @@ mod tests {
                 finish(&tools, &job, Outcome::Completed, &progress, &note, &cancel),
                 async {
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    std::fs::write(replacement, b"another user's new file").unwrap();
+                    // A rename installs a genuinely new inode at the path.
+                    std::fs::rename(replacement, target).unwrap();
                 }
             )
         });

@@ -270,7 +270,9 @@ pub fn setup(m: &std::sync::Arc<crate::manager::DownloadManager>, enable: bool) 
     Setup {
         state,
         exe,
-        lan: s.api_lan,
+        // Report the listener that is actually running, not a draft that
+        // will take effect only after the requested restart.
+        lan: crate::rpc::running().is_some_and(|r| r.lan),
     }
 }
 
