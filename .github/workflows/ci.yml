@@ -29,6 +29,65 @@ jobs:
       - run: cargo test --workspace
       - run: cargo build -p swiftdl-app
 
+  # Windows-only bundles must be built on Windows: Linux CI cannot validate
+  # NSIS/WiX localization or MSI output. These are build checks, not a release.
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            arch: x64
+          - platform: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build the interface
+        working-directory: app
+        run: npm ci && npm run build
+      - name: Build Windows installers
+        working-directory: app/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: Validate bilingual NSIS and MSI bundles
+        shell: pwsh
+        working-directory: app/src-tauri
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
+          if (($config.bundle.windows.nsis.languages -join ',') -ne 'English,SimpChinese') { throw 'NSIS languages changed' }
+          if ($config.bundle.windows.nsis.PSObject.Properties.Name -contains 'displayLanguageSelector') { throw 'Language selector must stay disabled' }
+          if (($config.bundle.windows.wix.language -join ',') -ne 'en-US,zh-CN') { throw 'WiX languages changed' }
+          $bundles = Join-Path (Resolve-Path ../../target/release/bundle) ''
+          $nsis = @(Get-ChildItem (Join-Path $bundles nsis) -Filter '*.exe')
+          $msi = @(Get-ChildItem (Join-Path $bundles msi) -Filter '*.msi')
+          if ($nsis.Count -ne 1) { throw "Expected one bilingual NSIS installer, got $($nsis.Count)" }
+          foreach ($language in @('en-US', 'zh-CN')) {
+            if (-not ($msi.Name -match [regex]::Escape($language))) { throw "Missing $language MSI" }
+          }
+          if ($msi.Count -ne 2) { throw "Expected separate English and Chinese MSI files, got $($msi.Count)" }
+          $candle = Join-Path $bundles 'wix/candle.exe'
+          $light = Join-Path $bundles 'wix/light.exe'
+          if (-not (Test-Path $candle) -or -not (Test-Path $light)) { throw 'WiX build tools missing for localization verification' }
+          foreach ($language in @('en-US', 'zh-CN')) {
+            $cultures = Join-Path $bundles "wix/$language"
+            New-Item -ItemType Directory -Force -Path $cultures | Out-Null
+            & $candle -nologo "-out$($cultures)/" (Join-Path $bundles 'wix/main.wxs')
+            if ($LASTEXITCODE -ne 0) { throw "Could not compile $language WiX localization check" }
+            & $light -nologo -ext WixUIExtension -ext WixUtilExtension -cultures:$language "-out$($cultures)/check.msi" "$($cultures)/main.wixobj"
+            if ($LASTEXITCODE -ne 0) { throw "Missing $language WiX UI or error localization" }
+          }
+          $nsis.FullName
+          $msi.FullName
+          if (-not (Test-Path windows/hooks.nsh)) { throw 'NSIS uninstall hooks missing' }
+
   # The app has macOS-only code (opening magnet links and .torrent files);
   # make sure it compiles there too.
   macos:
