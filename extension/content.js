@@ -320,6 +320,11 @@
   }
 
   async function grab(url, filename, extra = {}) {
+    if (!chrome.runtime?.id) {
+      note(`<span class="err">${extensionUpdated}</span>`);
+      setOpen(true);
+      return;
+    }
     // Close the menu; the button itself reports progress.
     setOpen(false);
     label(cached.sending);
