@@ -69,21 +69,64 @@ jobs:
           $nsis = @(Get-ChildItem (Join-Path $bundles nsis) -Filter '*.exe')
           $msi = @(Get-ChildItem (Join-Path $bundles msi) -Filter '*.msi')
           if ($nsis.Count -ne 1) { throw "Expected one bilingual NSIS installer, got $($nsis.Count)" }
+          $nsisDirectory = "../../target/release/nsis/${{ matrix.arch }}"
+          $nsisSource = Get-Content "$nsisDirectory/installer.nsi" -Raw
+          foreach ($language in @('English', 'SimpChinese')) {
+            if ($nsisSource -notmatch [regex]::Escape("!insertmacro MUI_LANGUAGE `"$language`"")) { throw "NSIS source is missing $language" }
+            if ($nsisSource -notmatch "(?m)^\s*!include\s+`"[^`"\r\n]*(?:[\\/])?$language\.nsh`"") { throw "NSIS source is missing $language messages" }
+            if (-not (Test-Path "$nsisDirectory/$language.nsh")) { throw "Generated $language NSIS messages are missing" }
+          }
+          if ($nsis[0].Name -notmatch "_${{ matrix.arch }}-setup\.exe$") { throw "Unexpected NSIS architecture or name: $($nsis[0].Name)" }
           foreach ($language in @('en-US', 'zh-CN')) {
             if (-not ($msi.Name -match [regex]::Escape($language))) { throw "Missing $language MSI" }
           }
           if ($msi.Count -ne 2) { throw "Expected separate English and Chinese MSI files, got $($msi.Count)" }
-          $candle = Join-Path $bundles 'wix/candle.exe'
-          $light = Join-Path $bundles 'wix/light.exe'
-          if (-not (Test-Path $candle) -or -not (Test-Path $light)) { throw 'WiX build tools missing for localization verification' }
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $upgradeCodes = @{}
           foreach ($language in @('en-US', 'zh-CN')) {
-            $cultures = Join-Path $bundles "wix/$language"
-            New-Item -ItemType Directory -Force -Path $cultures | Out-Null
-            & $candle -nologo "-out$($cultures)/" (Join-Path $bundles 'wix/main.wxs')
-            if ($LASTEXITCODE -ne 0) { throw "Could not compile $language WiX localization check" }
-            & $light -nologo -ext WixUIExtension -ext WixUtilExtension -cultures:$language "-out$($cultures)/check.msi" "$($cultures)/main.wixobj"
-            if ($LASTEXITCODE -ne 0) { throw "Missing $language WiX UI or error localization" }
+            $package = @($msi | Where-Object { $_.Name -match [regex]::Escape($language) })
+            if ($package.Count -ne 1) { throw "Expected exactly one $language MSI" }
+            $database = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($package[0].FullName, 0))
+            try {
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Value FROM Property WHERE Property='ProductLanguage'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $productLanguage = [int]$record.StringData(1)
+              $expected = if ($language -eq 'zh-CN') { 2052 } else { 1033 }
+              if ($productLanguage -ne $expected) { throw "$language MSI has ProductLanguage $productLanguage, expected $expected" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Value FROM Property WHERE Property='UpgradeCode'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $upgradeCodes[$language] = $record.StringData(1)
+              if (-not $upgradeCodes[$language]) { throw "$language MSI has no UpgradeCode" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT Text FROM Control WHERE Dialog_='WelcomeDlg' AND Control='Next'"))
+              $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+              $record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+              $next = $record.StringData(1)
+              $expectedText = if ($language -eq 'zh-CN') { '下一步(&N)' } else { '&Next' }
+              if ($next -ne $expectedText) { throw "$language WelcomeDlg Next text is '$next', expected '$expectedText'" }
+              $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+              if ($language -eq 'zh-CN') {
+                foreach ($table in @('UIText', 'ActionText', 'Error')) {
+                  $view = $database.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $database, @("SELECT * FROM ``$table``"))
+                  $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+                  $foundChinese = $false
+                  while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+                    for ($column = 1; $column -le $record.FieldCount; $column++) {
+                      if ($record.StringData($column) -match '[一-鿿]') { $foundChinese = $true }
+                    }
+                  }
+                  $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+                  if (-not $foundChinese) { throw "zh-CN MSI has no Chinese text in $table" }
+                }
+              }
+            } finally {
+              [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
+            }
           }
+          if ($upgradeCodes['en-US'] -ne $upgradeCodes['zh-CN']) { throw 'English and Chinese MSI must share the same UpgradeCode' }
           $nsis.FullName
           $msi.FullName
           if (-not (Test-Path windows/hooks.nsh)) { throw 'NSIS uninstall hooks missing' }
