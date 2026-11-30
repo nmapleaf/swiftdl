@@ -637,12 +637,14 @@ mod tests {
     }
 
     #[test]
-    fn a_network_api_does_not_report_mcp_ready() {
+    fn a_phone_network_api_also_serves_mcp_on_loopback() {
         let _guard = SERVE_TEST.lock().unwrap();
         let f = fake();
         let port = serve("0.0.0.0:0", Arc::new(f), "s3cret".into(), true).unwrap();
         assert!(running().is_some_and(|r| r.port == port && r.lan));
-        assert!(!running().is_some_and(|r| !r.lan && r.port == port && r.secret == "s3cret"));
+        // An explicitly enabled Phone listener includes loopback; this is
+        // not the same as enabling LAN on MCP's behalf.
+        assert!(running().is_some_and(|r| r.port == port && r.secret == "s3cret"));
     }
 
     #[test]

@@ -531,24 +531,74 @@ pub fn rebase_saved(dest: &Path, new_url: &str) -> bool {
     s.save(&path).is_ok()
 }
 
-/// How surely `remote` (a new address) is the same file a paused download
-/// saved progress for: `None` if it isn't (or nothing was saved),
-/// `Some(true)` if the size and a server validator (ETag or Last-Modified)
-/// agree, `Some(false)` if only the size does, which alone is too weak.
-pub fn saved_match(dest: &Path, remote: &crate::RemoteFile) -> Option<bool> {
-    let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
-    // A validator is scoped to its resource, not globally unique. Only a
-    // query-token refresh of the same HTTP(S) origin and path is eligible.
-    let old = reqwest::Url::parse(&s.url).ok()?;
-    let new = reqwest::Url::parse(&remote.url).ok()?;
-    if old.scheme() != new.scheme()
+/// Whether the browser's fresh URL is a safe replacement for the original
+/// URL of this stopped item. Only a single explicitly token-like query value
+/// may change: arbitrary resource IDs and query rewrites are independent
+/// downloads. A changed resource can never inherit another item's bytes.
+fn token_refresh(old_url: &str, new_url: &str) -> bool {
+    let (Ok(old), Ok(new)) = (reqwest::Url::parse(old_url), reqwest::Url::parse(new_url)) else {
+        return false;
+    };
+    if !matches!(old.scheme(), "http" | "https")
+        || old.scheme() != new.scheme()
         || old.host_str() != new.host_str()
         || old.port_or_known_default() != new.port_or_known_default()
         || old.path() != new.path()
-        || !matches!(old.scheme(), "http" | "https")
+        || old.query() == new.query()
     {
+        return false;
+    }
+    let old_params: Vec<_> = old.query_pairs().collect();
+    let new_params: Vec<_> = new.query_pairs().collect();
+    if old_params.len() != new_params.len() {
+        return false;
+    }
+    let mut changed = 0;
+    for ((old_key, old_value), (new_key, new_value)) in old_params.iter().zip(&new_params) {
+        if old_key != new_key {
+            return false;
+        }
+        if old_value == new_value {
+            continue;
+        }
+        let token_key = matches!(
+            old_key.to_ascii_lowercase().as_str(),
+            "token"
+                | "sig"
+                | "signature"
+                | "x-amz-signature"
+                | "x-amz-credential"
+                | "x-amz-date"
+                | "x-amz-expires"
+                | "x-amz-security-token"
+                | "x-goog-signature"
+                | "x-goog-credential"
+                | "x-goog-date"
+                | "expires"
+                | "expire"
+                | "exp"
+        );
+        if !token_key || old_value.is_empty() || new_value.is_empty() {
+            return false;
+        }
+        changed += 1;
+    }
+    changed == 1
+}
+
+/// Automatic continuation additionally needs the saved filename to match
+/// the new remote name. Every caller supplies the original and fresh URL of
+/// the same queue item, never another item chosen by name or size alone.
+pub fn saved_match_for_url(
+    dest: &Path,
+    remote: &crate::RemoteFile,
+    old_url: &str,
+    new_url: &str,
+) -> Option<bool> {
+    if old_url != new_url && !token_refresh(old_url, new_url) {
         return None;
     }
+    let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
     let size = remote.size?;
     if s.size != size || !remote.resumable {
         return None;
@@ -558,8 +608,6 @@ pub fn saved_match(dest: &Path, remote: &crate::RemoteFile) -> Option<bool> {
     if differs(&s.etag, &remote.etag) || differs(&s.last_modified, &remote.last_modified) {
         return None;
     }
-    // Within that same resource, a shared strong ETag establishes the byte
-    // version. Last-Modified and weak ETags are not sufficient either.
     fn strong_etag(etag: &Option<String>) -> Option<&str> {
         etag.as_deref().filter(|e| !e.starts_with("W/"))
     }
@@ -614,9 +662,14 @@ mod rebase_tests {
     #[test]
     fn tells_whether_a_new_link_is_the_same_file() {
         let dest = std::env::temp_dir().join("swiftdl-match-test.bin");
+        let old_url = "https://x/f?token=old";
+        let new_url = "https://x/f?token=new";
+        let matches = |dest: &Path, remote: &crate::RemoteFile| {
+            saved_match_for_url(dest, remote, old_url, new_url)
+        };
         let saved = |etag: Option<&str>| {
             SavedState {
-                url: "https://x/f?t=old".into(),
+                url: old_url.into(),
                 size: 100,
                 etag: etag.map(Into::into),
                 last_modified: None,
@@ -626,7 +679,7 @@ mod rebase_tests {
             .unwrap()
         };
         let remote = |size, etag: Option<&str>| crate::RemoteFile {
-            url: "https://x/f?t=new".into(),
+            url: new_url.into(),
             size: Some(size),
             resumable: true,
             filename: "f.bin".into(),
@@ -634,39 +687,39 @@ mod rebase_tests {
             last_modified: None,
         };
         saved(Some("e1"));
-        assert_eq!(saved_match(&dest, &remote(100, Some("e1"))), Some(true));
+        assert_eq!(matches(&dest, &remote(100, Some("e1"))), Some(true));
         assert_eq!(
-            saved_match(&dest, &remote(100, Some("W/\"e1\""))),
+            matches(&dest, &remote(100, Some("W/\"e1\""))),
             None,
             "a weak validator is not the same byte version"
         );
         assert_eq!(
-            saved_match(&dest, &remote(100, Some("e2"))),
+            matches(&dest, &remote(100, Some("e2"))),
             None,
             "a new version of the file"
         );
         assert_eq!(
-            saved_match(&dest, &remote(101, Some("e1"))),
+            matches(&dest, &remote(101, Some("e1"))),
             None,
             "a different size"
         );
         assert_eq!(
-            saved_match(&dest, &remote(100, None)),
+            matches(&dest, &remote(100, None)),
             Some(false),
             "only the size to go on"
         );
         saved(None);
-        assert_eq!(saved_match(&dest, &remote(100, Some("e1"))), Some(false));
+        assert_eq!(matches(&dest, &remote(100, Some("e1"))), Some(false));
         saved(None);
         let mut dated = remote(100, None);
         dated.last_modified = Some("Mon, 30 Nov 2026 00:00:00 GMT".into());
         assert_eq!(
-            saved_match(&dest, &dated),
+            matches(&dest, &dated),
             Some(false),
             "a timestamp alone is not a byte validator"
         );
         let same_date = SavedState {
-            url: "https://x/f?t=old".into(),
+            url: old_url.into(),
             size: 100,
             etag: None,
             last_modified: dated.last_modified.clone(),
@@ -674,27 +727,51 @@ mod rebase_tests {
         };
         same_date.save(&append_ext(&dest, "swiftdl")).unwrap();
         assert_eq!(
-            saved_match(&dest, &dated),
+            matches(&dest, &dated),
             Some(false),
             "the same timestamp may describe another resource"
         );
         saved(Some("e1"));
         let mut other = remote(100, Some("e1"));
-        other.url = "https://other.invalid/f?t=new".into();
+        other.url = "https://other.invalid/f?token=new".into();
         assert_eq!(
-            saved_match(&dest, &other),
+            saved_match_for_url(&dest, &other, old_url, &other.url),
             None,
             "an ETag is not globally unique"
         );
-        other.url = "https://x/another-file?t=new".into();
+        other.url = "https://x/another-file?token=new".into();
         assert_eq!(
-            saved_match(&dest, &other),
+            saved_match_for_url(&dest, &other, old_url, &other.url),
             None,
             "a different resource path is not a token refresh"
         );
+        let mut resource = remote(100, Some("e1"));
+        resource.url = "https://x/download?id=B".into();
+        assert_eq!(
+            saved_match_for_url(&dest, &resource, "https://x/download?id=A", &resource.url),
+            None,
+            "a resource id is not a refresh token even with the same ETag"
+        );
+        resource.url = "https://x/f?token=new&policy=another".into();
+        assert_eq!(
+            saved_match_for_url(
+                &dest,
+                &resource,
+                "https://x/f?token=old&policy=original",
+                &resource.url
+            ),
+            None,
+            "signed policy and other query changes are not assumed equivalent"
+        );
+        resource.url = "https://x/f?token=new".into();
+        assert_eq!(
+            saved_match_for_url(&dest, &resource, "https://x/f?token=old", &resource.url),
+            Some(true),
+            "a recognized one-token refresh with matching bytes validators"
+        );
         let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
         assert_eq!(
-            saved_match(&dest, &remote(100, Some("e1"))),
+            matches(&dest, &remote(100, Some("e1"))),
             None,
             "nothing saved"
         );
@@ -767,7 +844,8 @@ mod rebase_tests {
             let url = format!("http://127.0.0.1:{port}/file.bin");
             let client = build_client().unwrap();
             let remote = probe(&client, &url, &Default::default()).await.unwrap();
-            let reuse = saved_match(&dest, &remote) == Some(true);
+            let reuse =
+                saved_match_for_url(&dest, &remote, "https://old.invalid/file", &url) == Some(true);
             assert!(
                 !reuse,
                 "{label} cannot establish that old and new bytes are the same version"

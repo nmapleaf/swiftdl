@@ -1199,7 +1199,12 @@ async fn finish(
     };
     let tmp = parent.join(format!(".swiftdl-extras-{}-{nanos}", std::process::id()));
     let staged = tmp.join(dest.file_name().unwrap_or_default());
-    let prepared = std::fs::create_dir(&tmp).and_then(|_| std::fs::copy(&dest, &staged));
+    // A filesystem watch is advisory rather than an atomic lock: no rename,
+    // link or exclusive-open flag can stop another program replacing dest.
+    // Take a snapshot with the observed inode/size; commit revalidates it.
+    let prepared = std::fs::create_dir(&tmp)
+        .and_then(|_| std::fs::metadata(&dest))
+        .and_then(|meta| std::fs::copy(&dest, &staged).map(|_| meta));
     if let Err(e) = prepared {
         crate::log::line(&format!(
             "extras for {}: couldn't isolate the video: {e}",
@@ -1267,7 +1272,12 @@ async fn finish(
     // replaces the original. Windows cannot rename over an existing file, so
     // keep its backup until the processed copy is safely in place.
     let restored = if succeeded && !cancel.is_cancelled() {
-        commit_extras(&staged, &dest, &tmp.join("original"))
+        commit_extras(
+            &staged,
+            &dest,
+            &tmp.join("original"),
+            prepared.as_ref().unwrap(),
+        )
     } else {
         Ok(false)
     };
@@ -1289,15 +1299,52 @@ async fn finish(
     *note.lock().unwrap() = None;
     if cancel.is_cancelled() || !dest.exists() {
         Outcome::Paused
+    } else if succeeded && restored.as_ref().is_ok_and(|replaced| !*replaced) {
+        // The user replaced the completed file while the tool was working.
+        // Keep their bytes and let them retry extras instead of overwriting.
+        Outcome::Paused
     } else {
+        // A yt-dlp/commit failure leaves the completed original in place.
+        // Preserve the previous behaviour: extras are best-effort.
         outcome
     }
+}
+
+/// The same completed file, not just the same path. Metadata is advisory
+/// against an ordinary in-place edit; platform file identity also catches a
+/// replacement at the destination before any commit is attempted.
+fn same_file(meta: &std::fs::Metadata, dest: &Path) -> std::io::Result<bool> {
+    let current = std::fs::metadata(dest)?;
+    if current.len() != meta.len() || current.modified().ok() != meta.modified().ok() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return Ok(current.dev() == meta.dev() && current.ino() == meta.ino());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        return Ok(current.file_index() == meta.file_index()
+            && current.volume_serial_number() == meta.volume_serial_number());
+    }
+    #[allow(unreachable_code)]
+    Ok(true)
 }
 
 /// Returns true only when the processed copy replaced the finished download.
 /// The original is not removed on failure and is restored if the second
 /// rename fails on Windows.
-fn commit_extras(staged: &Path, dest: &Path, backup: &Path) -> std::io::Result<bool> {
+fn commit_extras(
+    staged: &Path,
+    dest: &Path,
+    backup: &Path,
+    original: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    if !same_file(original, dest)? {
+        return Ok(false);
+    }
     #[cfg(not(windows))]
     {
         let _ = backup;
@@ -1844,6 +1891,31 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".swiftdl-extras-")
         }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extras_never_replace_a_users_new_file_at_the_destination() {
+        let (dir, tools, job) = extras_fixture(
+            "#!/bin/sh\nsleep 1\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nprintf 'processed video' > \"$out\"\nexit 0\n",
+        );
+        let dest = job.dest.clone();
+        let replacement = dest.clone();
+        let (out, _) = tauri::async_runtime::block_on(async {
+            let progress = Arc::new(Progress::default());
+            let cancel = CancellationToken::new();
+            let note = Arc::new(Mutex::new(None));
+            tokio::join!(
+                finish(&tools, &job, Outcome::Completed, &progress, &note, &cancel),
+                async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    std::fs::write(replacement, b"another user's new file").unwrap();
+                }
+            )
+        });
+        assert!(matches!(out, Outcome::Paused));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"another user's new file");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -172,7 +172,7 @@ declare global { interface Window { __video?: unknown } }
     restart_app: () => location.reload(),
     ai_setup: ({ enable }) => {
       if (enable) Object.assign(settings, { apiEnabled: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" });
-      return { state: settings.apiEnabled ? "ready" : "off", exe: "C:\\Program Files\\SwiftDL\\swiftdl-app.exe" };
+      return { state: settings.apiEnabled ? "ready" : "off", exe: "C:\\Program Files\\SwiftDL\\swiftdl-app.exe", lan: settings.apiLan };
     },
     pick_folder: () => "C:\\Users\\you\\Desktop",
     open_file: () => {}, open_folder: () => {}, open_url: () => {}, open_extension_folder: () => {},

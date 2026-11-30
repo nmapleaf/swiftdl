@@ -107,7 +107,7 @@ export interface UpdateInfo { version: string; page: string; asset: string | nul
 /** Phone pairing: "ready" with a link and QR code, or why not. */
 export interface PhoneLink { state: "ready" | "restart" | "offline" | "off"; url: string | null; qr: string | null }
 /** The AI assistant (MCP) connection, and the program assistants start. */
-export interface AiSetup { state: "ready" | "restart" | "off"; exe: string }
+export interface AiSetup { state: "ready" | "restart" | "off"; exe: string; lan: boolean }
 export interface ProbeInfo { filename: string; size: number | null; resumable: boolean; category: string; dir: string }
 export interface BrowserStatus { id: string; name: string; installed: boolean; autoOffer: boolean; lastSeen?: number | null }
 export interface IntegrationStatus { browsers: BrowserStatus[]; lastSeen: number | null; storeUrl: string; storeAvailable: boolean }

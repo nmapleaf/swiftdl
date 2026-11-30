@@ -223,6 +223,9 @@ fn size(n: u64) -> String {
 pub struct Setup {
     /// "ready", "restart" (SwiftDL must restart once) or "off".
     pub state: &'static str,
+    /// True when the user explicitly shares this same secret-protected API
+    /// with the phone. MCP itself connects over loopback in either case.
+    pub lan: bool,
     /// This program, which the assistant starts with --mcp.
     pub exe: String,
 }
@@ -233,16 +236,17 @@ pub fn setup(m: &std::sync::Arc<crate::manager::DownloadManager>, enable: bool) 
     let mut s = m.settings();
     if enable {
         let needs_start = !(s.api_enabled && !s.api_secret.is_empty());
-        // MCP speaks to 127.0.0.1 only. Enabling it must not silently expose
-        // the same JSON-RPC API to the LAN just because the phone once used it.
-        // If the API is already running, `state` asks for one restart below.
-        let needs_loopback = s.api_lan;
+        // Switching the API on for MCP alone must not opt in to LAN access.
+        // Never undo an explicit Phone pairing, however: its local secret
+        // still authorizes MCP over 127.0.0.1 without changing the listener.
+        if !s.api_enabled {
+            s.api_lan = false;
+        }
         s.api_enabled = true;
-        s.api_lan = false;
         if s.api_secret.is_empty() {
             s.api_secret = crate::phone::random_secret();
         }
-        if needs_start || needs_loopback {
+        if needs_start {
             m.set_settings(s.clone());
         }
         if needs_start {
@@ -255,13 +259,19 @@ pub fn setup(m: &std::sync::Arc<crate::manager::DownloadManager>, enable: bool) 
     let state = if !s.api_enabled || s.api_secret.is_empty() {
         "off"
     } else if crate::rpc::running()
-        .is_some_and(|r| !r.lan && r.port == s.api_port && r.secret == s.api_secret)
+        .is_some_and(|r| r.port == s.api_port && r.secret == s.api_secret)
     {
+        // A user-enabled Phone listener still includes the loopback MCP
+        // endpoint; do not ask for a restart that would change nothing.
         "ready"
     } else {
         "restart"
     };
-    Setup { state, exe }
+    Setup {
+        state,
+        exe,
+        lan: s.api_lan,
+    }
 }
 
 /// SwiftDL's local API, as set in its settings.

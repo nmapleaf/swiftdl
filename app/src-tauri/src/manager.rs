@@ -292,7 +292,19 @@ impl<R: Runtime> DownloadManager<R> {
             // including paused items whose final file does not exist yet.
             // Allocate while holding the queue lock so two new IDs cannot
             // reserve the same path and truncate each other's progress.
-            let occupied: HashSet<PathBuf> = g.items.iter().map(|i| i.path.clone()).collect();
+            let occupied: HashSet<PathBuf> = g
+                .items
+                .iter()
+                .flat_map(|i| {
+                    let mut state = i.path.as_os_str().to_owned();
+                    state.push(".swiftdl");
+                    [
+                        i.path.clone(),
+                        swiftdl_engine::part_path(&i.path),
+                        PathBuf::from(state),
+                    ]
+                })
+                .collect();
             let path = available_dest(&req.dir, &filename, &occupied);
             let id = g.next_id;
             g.next_id += 1;
@@ -1193,7 +1205,7 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     /// Paused or failed plain-file downloads that could take a new address.
-    fn stopped_files(&self) -> Vec<(u64, PathBuf, String)> {
+    fn stopped_files(&self) -> Vec<(u64, PathBuf, String, String)> {
         let g = self.inner.lock().unwrap();
         g.items
             .iter()
@@ -1203,7 +1215,7 @@ impl<R: Runtime> DownloadManager<R> {
                     && i.torrent_files.is_none()
                     && i.size.is_some()
             })
-            .map(|i| (i.id, i.path.clone(), i.filename.clone()))
+            .map(|i| (i.id, i.path.clone(), i.filename.clone(), i.url.clone()))
             .collect()
     }
 
@@ -1211,13 +1223,11 @@ impl<R: Runtime> DownloadManager<R> {
         !self.stopped_files().is_empty()
     }
 
-    /// Automatic link refresh: if `inc` is a new address for a paused or
-    /// failed download (a link that expired, clicked again on the page), that
-    /// download takes the new address and the browser's fresh cookies, and
-    /// continues where it stopped. Automatic reuse requires the same resource
-    /// (HTTP origin and path, with only its query token refreshed), file name,
-    /// size and strong ETag. A timestamp, weak ETag or name and size alone is
-    /// not enough; an uncertain refresh becomes an independent queue item.
+    /// Automatic link refresh: `inc` must resolve to the original URL of a
+    /// stopped item with only one recognized short-lived token changed. It
+    /// also needs the same filename, size and strong ETag. Arbitrary query
+    /// changes, timestamps, weak ETags or name and size alone create an
+    /// independent queue item; no other item's bytes can be inherited.
     async fn continue_with(self: &Arc<Self>, inc: &Incoming) -> bool {
         let stopped = self.stopped_files();
         if stopped.is_empty() {
@@ -1234,17 +1244,14 @@ impl<R: Runtime> DownloadManager<R> {
             .flatten()
             .map(|n| plain_name(&n))
             .collect();
-        let Some((id, name)) =
-            stopped
-                .into_iter()
-                .find_map(|(id, path, filename)| {
-                    match swiftdl_engine::saved_match(&path, &remote) {
-                        Some(true) if names.contains(&plain_name(&filename)) => {
-                            Some((id, filename))
-                        }
-                        _ => None,
-                    }
-                })
+        let Some((id, name)) = stopped
+            .into_iter()
+            .find_map(|(id, path, filename, old_url)| {
+                match swiftdl_engine::saved_match_for_url(&path, &remote, &old_url, &inc.url) {
+                    Some(true) if names.contains(&plain_name(&filename)) => Some((id, filename)),
+                    _ => None,
+                }
+            })
         else {
             return false;
         };
@@ -1597,7 +1604,14 @@ fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> Pa
             }
         })
         .find(|path| {
-            !occupied.contains(path) && !path.exists() && !swiftdl_engine::part_path(path).exists()
+            let mut state = path.as_os_str().to_owned();
+            state.push(".swiftdl");
+            !occupied.contains(path)
+                && !occupied.contains(&swiftdl_engine::part_path(path))
+                && !occupied.contains(&PathBuf::from(&state))
+                && !path.exists()
+                && !swiftdl_engine::part_path(path).exists()
+                && !PathBuf::from(state).exists()
         })
         .unwrap()
 }
@@ -1799,6 +1813,30 @@ mod lock_regression_tests {
         assert_eq!(
             std::fs::read(&old).unwrap(),
             b"unfinished bytes belonging to the old download"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn queued_partial_paths_are_reserved_in_both_directions() {
+        let dir =
+            std::env::temp_dir().join(format!("swiftdl-reserved-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let occupied: HashSet<PathBuf> = [
+            dir.join("a.bin"),
+            dir.join("a.bin.part"),
+            dir.join("a.bin.swiftdl"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            available_dest(&dir, "a.bin.part", &occupied),
+            dir.join("a.bin (1).part")
+        );
+        let occupied: HashSet<PathBuf> = [dir.join("b.bin.part")].into_iter().collect();
+        assert_eq!(
+            available_dest(&dir, "b.bin", &occupied),
+            dir.join("b (1).bin")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

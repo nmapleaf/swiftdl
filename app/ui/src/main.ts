@@ -1185,6 +1185,9 @@ const restoreTheme = () => { window.setTheme(settings().theme); applyScale(setti
 $("dlg-settings").addEventListener("cancel", restoreTheme); // Escape
 $("dlg-settings").addEventListener("close", () => { restoreTheme(); applyScale(state.settings?.uiScale); });
 function openSettings(tab = "general") {
+  settingsRequest += 1;
+  phoneRequest += 1;
+  aiRequest += 1;
   const s = settings();
   setLanguage = normalizeLanguage(s.language);
   renderLanguage();
@@ -1317,6 +1320,9 @@ $("set-cats").addEventListener("click", async (e) => {
 let phoneDialog: PhoneLink | null = null;
 let phoneRequest = 0;
 let aiRequest = 0;
+// Invalidates read-back from a completed child flow when Settings closes.
+// A completed child never reassigns a newer session's canonical settings.
+let settingsRequest = 0;
 function renderPhoneDialog() {
   const p = phoneDialog;
   if (!p) return;
@@ -1336,18 +1342,19 @@ function renderPhoneDialog() {
       <p class="phone-warn">${t("phone.apiWarning")}</p>
       <button type="button" class="btn primary" id="phone-on">${t("phone.turnOn")}</button>`;
     $("phone-on").onclick = async () => {
+      const session = settingsRequest;
       const request = ++phoneRequest;
       const link: PhoneLink = await invoke("connect_phone");
       if (request !== phoneRequest) return;
       phoneDialog = link;
-      const s = (state.settings = (await invoke("get_state")).settings);
-      if (request !== phoneRequest) return;
-      // Keep the open Settings form in step, or saving it would undo this.
-      $("set-api").checked = s.apiEnabled;
-      $("set-api-lan").checked = s.apiLan;
-      $("set-api-secret").value = s.apiSecret;
-      renderPhoneDialog();
+      const s = (await invoke("get_state")).settings;
+      // A completed pairing syncs only the same Settings session. Closing
+      // the child keeps the parent draft in step; closing Settings retires
+      // the read-back so it cannot undo a later language/save.
+      if (request !== phoneRequest || session !== settingsRequest) return;
+      state.settings = s;
       renderSpeedSettings();
+      renderPhoneDialog();
     };
   }
 }
@@ -1386,33 +1393,33 @@ function renderAiDialog() {
     const json = JSON.stringify({ mcpServers: { swiftdl: { command: exe, args: ["--mcp"] } } }, null, 2);
     body.innerHTML = `<h4>${t("ai.claudeCode")}</h4><div class="code"><pre>${esc(cli)}</pre><button type="button" class="btn sm" data-copy="cli">${t("ai.copy")}</button></div>
       <h4>${t("ai.claudeDesktopAndOther")}</h4><div class="code"><pre>${esc(json)}</pre><button type="button" class="btn sm" data-copy="json">${t("ai.copy")}</button></div>
-      <p class="try">${t("ai.desktopHint")}</p>`;
+      <p class="try">${t("ai.desktopHint")}</p>${a.lan ? `<p class="phone-warn">${t("ai.phoneSharing")}</p>` : ""}`;
     body.querySelectorAll<HTMLElement>("[data-copy]").forEach((b) => (b.onclick = async () => {
       try { await navigator.clipboard.writeText(b.dataset.copy === "cli" ? cli : json); b.textContent = t("ai.copied"); } catch { toast(t("ai.copyFailed")); }
     }));
   }
 }
 async function showAi(enable = false) {
+  const session = settingsRequest;
   const request = ++aiRequest;
   const setup: AiSetup = await invoke("ai_setup", { enable });
   if (request !== aiRequest || !$("dlg-settings").open) return;
   aiDialog = setup;
   if (enable) {
-    const s = (state.settings = (await invoke("get_state")).settings);
-    if (request !== aiRequest) return;
-    $("set-api").checked = s.apiEnabled;
-    $("set-api-lan").checked = s.apiLan;
-    $("set-api-secret").value = s.apiSecret;
+    const s = (await invoke("get_state")).settings;
+    // Only a real enable action changes the parent draft. Reading the guide
+    // must not erase a port/secret the user is still editing.
+    if (request !== aiRequest || session !== settingsRequest) return;
+    state.settings = s;
+    renderSpeedSettings();
   }
   renderAiDialog();
-  // Keep the open Speed form in sync after setup and after the child closes.
-  renderSpeedSettings();
   const dlg = $("dlg-ai");
   if (!dlg.open) dlg.showModal();
 }
 $("set-ai").onclick = () => showAi();
 $("dlg-ai").addEventListener("close", () => { aiRequest += 1; });
-$("dlg-settings").addEventListener("close", () => { phoneRequest += 1; aiRequest += 1; });
+$("dlg-settings").addEventListener("close", () => { settingsRequest += 1; phoneRequest += 1; aiRequest += 1; });
 $("set-browse").onclick = async () => { const d = await call("pick_folder", { start: setDir || null }); if (d) { setDir = d; $("set-dir").textContent = d; } };
 $("set-cancel").onclick = () => { restoreTheme(); $("dlg-settings").close(); };
 async function saveSettings(s: Settings) {
