@@ -85,7 +85,7 @@
   <div id="list"></div>
 </div>
 <div id="gate"><form id="gateform">
-  <div class="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14.5" fill="#17181c"/><g fill="#fff" transform="translate(13 13) scale(1.1875)"><rect x="4.5" y="3" width="4.4" height="12" rx="2.2"/><rect x="10.9" y="3" width="4.4" height="17" rx="2.2"/><rect x="16.7" y="3" width="4.4" height="17" rx="2.2"/><rect x="23.1" y="3" width="4.4" height="12" rx="2.2"/><path d="M6 21.5 16 28l10-6.5" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>SwiftDL Remote</div>
+  <div class="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14.5" fill="#17181c"/><g fill="#fff" transform="translate(13 13) scale(1.1875)"><rect x="4.5" y="3" width="4.4" height="12" rx="2.2"/><rect x="10.9" y="3" width="4.4" height="17" rx="2.2"/><rect x="16.7" y="3" width="4.4" height="17" rx="2.2"/><rect x="23.1" y="3" width="4.4" height="12" rx="2.2"/><path d="M6 21.5 16 28l10-6.5" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg><span id="gate-title">SwiftDL Remote</span></div>
   <p>Enter the secret from SwiftDL's Settings, Local API.</p><input id="secret" type="password" placeholder="Secret" autocomplete="off"><div class="bad" id="bad"></div><button class="primary" type="submit">Connect</button></form></div>
 <div id="toast"></div>
 <script>
@@ -109,9 +109,11 @@ try { secret = localStorage.getItem("swiftdl-remote-secret") || ""; } catch {}
 }
 let savedLanguage = "en";
 try { savedLanguage = localStorage.getItem("swiftdl-remote-language") || "en"; } catch {}
-const language = savedLanguage === "zh-CN" ? "zh-CN" : "en";
+const linkLanguage = new URLSearchParams(location.hash.slice(1)).get("lang");
+const language = linkLanguage === "zh-CN" || linkLanguage === "en" ? linkLanguage : savedLanguage === "zh-CN" ? "zh-CN" : "en";
 const messages = {
   en: {
+    title: "SwiftDL Remote",
     paste: "Paste a link to download", download: "Download", pauseAll: "Pause all", resumeAll: "Resume all",
     secretHelp: "Enter the secret from SwiftDL's Settings, Local API.", secret: "Secret", connect: "Connect",
     downloadFallback: "Download", pause: "Pause", resume: "Resume", retry: "Retry", remove: "Remove", removeConfirm: "Remove?",
@@ -120,6 +122,7 @@ const messages = {
     empty: "No downloads yet.<br>Paste a link above to start one.", added: "Added", addFailed: "Couldn't add that", pausedEverything: "Paused everything", resumed: "Resumed",
   },
   "zh-CN": {
+    title: "SwiftDL 远程控制",
     paste: "粘贴下载链接", download: "下载", pauseAll: "全部暂停", resumeAll: "全部继续",
     secretHelp: "请输入 SwiftDL 设置中“本地 API”的密钥。", secret: "密钥", connect: "连接",
     downloadFallback: "下载", pause: "暂停", resume: "继续", retry: "重试", remove: "移除", removeConfirm: "确认移除？",
@@ -130,6 +133,8 @@ const messages = {
 };
 const t = (key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, String(value)), messages[language][key] || messages.en[key] || key);
 document.documentElement.lang = language;
+document.title = t("title");
+$("gate-title").textContent = t("title");
 $("url").placeholder = t("paste");
 $("add").querySelector("button").textContent = t("download");
 $("pauseall").textContent = t("pauseAll");

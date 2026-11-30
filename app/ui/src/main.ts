@@ -1267,7 +1267,7 @@ function catsSummary() {
 }
 function renderCats() {
   $("set-cats").innerHTML = setCats.map((c, i) => `<div class="cat-row">
-    <span class="cat-name"><i style="background:${(CATS[c.name] || CATS.Other).color}"></i>${esc(c.name)}</span>
+    <span class="cat-name"><i style="background:${(CATS[c.name] || CATS.Other).color}"></i>${esc(categoryName(c.name))}</span>
     <span class="cat-folder"><input class="txt" data-i="${i}" data-f="folder" value="${esc(c.folder)}" placeholder="${esc(t("categories.folderPlaceholder"))}" spellcheck="false" autocomplete="off" title="${esc(c.folder || t("categories.folderTitle"))}"><button type="button" class="sq-btn" data-pick="${i}" title="${esc(t("categories.folderTitle"))}">${icon("folder")}</button></span>
     <input class="txt" data-i="${i}" data-f="ext" value="${esc(c.extensions.join(", "))}" placeholder="${esc(t("categories.extensionsPlaceholder"))}" title="${esc(t("categories.extensionsTitle"))}" spellcheck="false" autocomplete="off">
   </div>`).join("");
@@ -1292,10 +1292,13 @@ $("set-cats").addEventListener("change", (e) => {
   for (const o of setCats) {
     if (o === c) continue;
     const keep = o.extensions.filter((x) => !c.extensions.includes(x));
-    if (keep.length !== o.extensions.length) { moved.push(`.${o.extensions.filter((x) => !keep.includes(x)).join(", .")} from ${o.name}`); o.extensions = keep; }
+    if (keep.length !== o.extensions.length) {
+      moved.push(t("categories.movedFrom", { types: `.${o.extensions.filter((x) => !keep.includes(x)).join(", .")}`, source: categoryName(o.name) }));
+      o.extensions = keep;
+    }
   }
   renderCats();
-  if (moved.length) toast(t("categories.moved", { types: moved.join("; "), name: c.name }), "ok");
+  if (moved.length) toast(t("categories.moved", { types: moved.join(t("categories.separator")), name: categoryName(c.name) }), "ok");
 });
 $("set-cats").addEventListener("click", async (e) => {
   const b = target(e).closest<HTMLElement>("[data-pick]");
@@ -1308,6 +1311,8 @@ $("set-cats").addEventListener("click", async (e) => {
 // A QR code for the web remote, on this PC's network address, with the
 // secret in the link so the phone is signed in at once.
 let phoneDialog: PhoneLink | null = null;
+let phoneRequest = 0;
+let aiRequest = 0;
 function renderPhoneDialog() {
   const p = phoneDialog;
   if (!p) return;
@@ -1327,8 +1332,12 @@ function renderPhoneDialog() {
       <p class="phone-warn">${t("phone.apiWarning")}</p>
       <button type="button" class="btn primary" id="phone-on">${t("phone.turnOn")}</button>`;
     $("phone-on").onclick = async () => {
-      phoneDialog = await invoke("connect_phone");
+      const request = ++phoneRequest;
+      const link: PhoneLink = await invoke("connect_phone");
+      if (request !== phoneRequest) return;
+      phoneDialog = link;
       const s = (state.settings = (await invoke("get_state")).settings);
+      if (request !== phoneRequest) return;
       // Keep the open Settings form in step, or saving it would undo this.
       $("set-api").checked = s.apiEnabled;
       $("set-api-lan").checked = s.apiLan;
@@ -1338,12 +1347,16 @@ function renderPhoneDialog() {
   }
 }
 async function showPhone() {
-  phoneDialog = await invoke("phone_link");
+  const request = ++phoneRequest;
+  const link: PhoneLink = await invoke("phone_link");
+  if (request !== phoneRequest || !$("dlg-settings").open) return;
+  phoneDialog = link;
   renderPhoneDialog();
   const dlg = $("dlg-phone");
   if (!dlg.open) dlg.showModal();
 }
 $("set-phone").onclick = () => showPhone();
+$("dlg-phone").addEventListener("close", () => { phoneRequest += 1; });
 
 // ---------- Connect an AI assistant (MCP) ----------
 // Assistants start SwiftDL's own program with --mcp; it talks to this app
@@ -1360,7 +1373,7 @@ function renderAiDialog() {
       <button type="button" class="btn primary" id="ai-on">${t("ai.turnOn")}</button>`;
     $("ai-on").onclick = () => showAi(true);
   } else if (a.state === "restart") {
-    body.innerHTML = `<p>${t("phone.restart")}</p><button type="button" class="btn primary" id="ai-restart">${t("phone.restartButton")}</button>`;
+    body.innerHTML = `<p>${t("ai.restart")}</p><button type="button" class="btn primary" id="ai-restart">${t("phone.restartButton")}</button>`;
     $("ai-restart").onclick = () => invoke("restart_app");
   } else {
     const exe = a.exe;
@@ -1375,10 +1388,15 @@ function renderAiDialog() {
   }
 }
 async function showAi(enable = false) {
-  aiDialog = await invoke("ai_setup", { enable });
+  const request = ++aiRequest;
+  const setup: AiSetup = await invoke("ai_setup", { enable });
+  if (request !== aiRequest || !$("dlg-settings").open) return;
+  aiDialog = setup;
   if (enable) {
     const s = (state.settings = (await invoke("get_state")).settings);
+    if (request !== aiRequest) return;
     $("set-api").checked = s.apiEnabled;
+    $("set-api-lan").checked = s.apiLan;
     $("set-api-secret").value = s.apiSecret;
   }
   renderAiDialog();
@@ -1386,6 +1404,8 @@ async function showAi(enable = false) {
   if (!dlg.open) dlg.showModal();
 }
 $("set-ai").onclick = () => showAi();
+$("dlg-ai").addEventListener("close", () => { aiRequest += 1; });
+$("dlg-settings").addEventListener("close", () => { phoneRequest += 1; aiRequest += 1; });
 $("set-browse").onclick = async () => { const d = await call("pick_folder", { start: setDir || null }); if (d) { setDir = d; $("set-dir").textContent = d; } };
 $("set-cancel").onclick = () => { restoreTheme(); $("dlg-settings").close(); };
 async function saveSettings(s: Settings) {

@@ -27,7 +27,9 @@ pub fn run() {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(msg) => handle(&msg, &mut Api::from_settings),
-            Err(_) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })),
+            Err(_) => Some(
+                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }),
+            ),
         };
         if let Some(reply) = reply {
             let _ = writeln!(out, "{reply}");
@@ -44,7 +46,11 @@ fn handle(msg: &Value, api: &mut dyn FnMut() -> Result<Api, String>) -> Option<V
     match method {
         "initialize" => {
             let asked = msg["params"]["protocolVersion"].as_str().unwrap_or("");
-            let version = VERSIONS.iter().find(|v| **v == asked).copied().unwrap_or(VERSIONS[0]);
+            let version = VERSIONS
+                .iter()
+                .find(|v| **v == asked)
+                .copied()
+                .unwrap_or(VERSIONS[0]);
             ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -63,7 +69,9 @@ fn handle(msg: &Value, api: &mut dyn FnMut() -> Result<Api, String>) -> Option<V
             };
             ok(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
         }
-        _ => Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {method}") } })),
+        _ => Some(
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {method}") } }),
+        ),
     }
 }
 
@@ -104,13 +112,20 @@ fn tools() -> Value {
 }
 
 fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
-    let id = || args["id"].as_str().map(str::to_string).ok_or_else(|| "Give the download's id (from list_downloads).".to_string());
+    let id = || {
+        args["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "Give the download's id (from list_downloads).".to_string())
+    };
     match name {
         "add_download" => {
             let url = args["url"].as_str().ok_or("Give a url to download.")?;
             let quality = args["quality"].as_str().unwrap_or("high");
             api.call("swiftdl.add", json!([url, { "quality": quality }]))?;
-            Ok(format!("Started downloading {url} in SwiftDL. Use list_downloads to see its progress."))
+            Ok(format!(
+                "Started downloading {url} in SwiftDL. Use list_downloads to see its progress."
+            ))
         }
         "list_downloads" => {
             let which = args["status"].as_str().unwrap_or("all");
@@ -129,11 +144,21 @@ fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
             }
             Ok(rows.iter().map(describe).collect::<Vec<_>>().join("\n"))
         }
-        "pause_download" => api.call("aria2.pause", json!([id()?])).map(|_| "Paused.".into()),
-        "resume_download" => api.call("aria2.unpause", json!([id()?])).map(|_| "Resumed.".into()),
-        "remove_download" => api.call("aria2.remove", json!([id()?])).map(|_| "Removed from SwiftDL.".into()),
-        "pause_all" => api.call("aria2.pauseAll", json!([])).map(|_| "Paused all downloads.".into()),
-        "resume_all" => api.call("aria2.unpauseAll", json!([])).map(|_| "Resumed all downloads.".into()),
+        "pause_download" => api
+            .call("aria2.pause", json!([id()?]))
+            .map(|_| "Paused.".into()),
+        "resume_download" => api
+            .call("aria2.unpause", json!([id()?]))
+            .map(|_| "Resumed.".into()),
+        "remove_download" => api
+            .call("aria2.remove", json!([id()?]))
+            .map(|_| "Removed from SwiftDL.".into()),
+        "pause_all" => api
+            .call("aria2.pauseAll", json!([]))
+            .map(|_| "Paused all downloads.".into()),
+        "resume_all" => api
+            .call("aria2.unpauseAll", json!([]))
+            .map(|_| "Resumed all downloads.".into()),
         _ => Err(format!("Unknown tool {name}")),
     }
 }
@@ -144,8 +169,16 @@ fn as_list(v: Value) -> Vec<Value> {
 
 /// One download as a line of text for the assistant.
 fn describe(d: &Value) -> String {
-    let num = |k: &str| d[k].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let (total, done, speed) = (num("totalLength"), num("completedLength"), num("downloadSpeed"));
+    let num = |k: &str| {
+        d[k].as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let (total, done, speed) = (
+        num("totalLength"),
+        num("completedLength"),
+        num("downloadSpeed"),
+    );
     let path = d["files"][0]["path"].as_str().unwrap_or("");
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let status = match d["status"].as_str().unwrap_or("") {
@@ -177,7 +210,11 @@ fn size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", units[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", units[i])
+    }
 }
 
 /// What Settings shows for AI assistants.
@@ -194,18 +231,32 @@ pub struct Setup {
 /// local API it uses first (this PC only, with a random secret if none).
 pub fn setup(m: &std::sync::Arc<crate::manager::DownloadManager>, enable: bool) -> Setup {
     let mut s = m.settings();
-    if enable && !(s.api_enabled && !s.api_secret.is_empty()) {
+    if enable {
+        let needs_start = !(s.api_enabled && !s.api_secret.is_empty());
+        // MCP speaks to 127.0.0.1 only. Enabling it must not silently expose
+        // the same JSON-RPC API to the LAN just because the phone once used it.
+        // If the API is already running, `state` asks for one restart below.
+        let needs_loopback = s.api_lan;
         s.api_enabled = true;
+        s.api_lan = false;
         if s.api_secret.is_empty() {
             s.api_secret = crate::phone::random_secret();
         }
-        m.set_settings(s.clone());
-        crate::rpc::start(m);
+        if needs_start || needs_loopback {
+            m.set_settings(s.clone());
+        }
+        if needs_start {
+            crate::rpc::start(m);
+        }
     }
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let state = if !s.api_enabled || s.api_secret.is_empty() {
         "off"
-    } else if crate::rpc::running().is_some_and(|r| r.port == s.api_port && r.secret == s.api_secret) {
+    } else if crate::rpc::running()
+        .is_some_and(|r| !r.lan && r.port == s.api_port && r.secret == s.api_secret)
+    {
         "ready"
     } else {
         "restart"
@@ -226,9 +277,12 @@ impl Api {
             .and_then(|raw| serde_json::from_slice::<crate::settings::Settings>(&raw).ok())
             .unwrap_or_default();
         if !s.api_enabled || s.api_secret.is_empty() {
-            return Err("SwiftDL's connection for AI assistants is off. In SwiftDL, open Settings → Browser → AI assistants and choose Set up.".into());
+            return Err("SwiftDL's connection for AI assistants is off. In SwiftDL, open Settings → Speed → AI assistants and choose Set up.".into());
         }
-        Ok(Api { port: s.api_port, secret: s.api_secret })
+        Ok(Api {
+            port: s.api_port,
+            secret: s.api_secret,
+        })
     }
 
     /// One API call. If SwiftDL isn't running, starts it in the tray and waits.
@@ -239,24 +293,34 @@ impl Api {
         let mut answer = self.post(&body);
         if answer.is_none() {
             let _ = crate::native_host::launch_app(&["--background"]);
+            let ready = json!({ "jsonrpc": "2.0", "id": 1, "method": "aria2.getGlobalStat", "params": [format!("token:{}", self.secret)] }).to_string();
             for _ in 0..30 {
                 std::thread::sleep(Duration::from_millis(500));
-                answer = self.post(&body);
-                if answer.is_some() {
+                if self.post(&ready).is_some() {
+                    // Only a read-only probe is retried: an unacknowledged
+                    // add_download must never be submitted a second time.
+                    answer = self.post(&body);
                     break;
                 }
             }
         }
-        let v = answer.ok_or("Couldn't reach SwiftDL. Is it installed, and was it restarted after turning on AI assistants?")?;
+        let v = answer.ok_or("Couldn't confirm SwiftDL received this request. Check List downloads before retrying; also restart once after enabling AI assistants.")?;
         match v.get("error") {
-            Some(e) => Err(e["message"].as_str().unwrap_or("SwiftDL said no").to_string()),
+            Some(e) => Err(e["message"]
+                .as_str()
+                .unwrap_or("SwiftDL said no")
+                .to_string()),
             None => Ok(v["result"].clone()),
         }
     }
 
     fn post(&self, body: &str) -> Option<Value> {
         let port = self.port;
-        let mut conn = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2)).ok()?;
+        let mut conn = TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], port)),
+            Duration::from_secs(2),
+        )
+        .ok()?;
         let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
         let request = format!(
             "POST /jsonrpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -280,10 +344,29 @@ mod tests {
         let init = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }), &mut no_api).unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "swiftdl");
-        assert!(handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &mut no_api).is_none(), "notifications get no answer");
-        let list = handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), &mut no_api).unwrap();
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"add_download") && names.contains(&"list_downloads"), "{names:?}");
+        assert!(
+            handle(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                &mut no_api
+            )
+            .is_none(),
+            "notifications get no answer"
+        );
+        let list = handle(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            &mut no_api,
+        )
+        .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"add_download") && names.contains(&"list_downloads"),
+            "{names:?}"
+        );
         let off = handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_downloads", "arguments": {} } }), &mut no_api).unwrap();
         assert_eq!(off["result"]["isError"], true);
     }
@@ -299,13 +382,19 @@ mod tests {
             fn items(&self) -> Vec<Item> {
                 let it = json!({ "id": 3, "url": "https://x/a.iso", "filename": "a.iso", "path": "/dl/a.iso", "size": 1000, "downloaded": 250,
                     "status": "downloading", "error": null, "category": "Compressed", "addedAt": 1, "resumable": true });
-                vec![serde_json::from_value::<Item>(it).unwrap()].into_iter().filter(|i| i.status == Status::Downloading).collect()
+                vec![serde_json::from_value::<Item>(it).unwrap()]
+                    .into_iter()
+                    .filter(|i| i.status == Status::Downloading)
+                    .collect()
             }
             fn add(&self, _: &str, _: Option<&str>, _: Option<&str>) -> Result<u64, String> {
                 Ok(1)
             }
             fn add_unattended(&self, url: &str, quality: Option<&str>) -> Result<(), String> {
-                self.0.lock().unwrap().push(format!("{url} {}", quality.unwrap_or("")));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("{url} {}", quality.unwrap_or("")));
                 Ok(())
             }
             fn pause(&self, id: u64) {
@@ -316,16 +405,35 @@ mod tests {
         }
         let fake = Arc::new(Fake::default());
         let port = crate::rpc::serve("127.0.0.1:0", fake.clone(), "s3cret".into(), false).unwrap();
-        let mut api = || Ok(Api { port, secret: "s3cret".into() });
+        let mut api = || {
+            Ok(Api {
+                port,
+                secret: "s3cret".into(),
+            })
+        };
         let call = |api: &mut dyn FnMut() -> Result<Api, String>, name: &str, args: Value| {
             handle(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": name, "arguments": args } }), api).unwrap()["result"].clone()
         };
-        let added = call(&mut api, "add_download", json!({ "url": "https://youtu.be/abc", "quality": "audio" }));
+        let added = call(
+            &mut api,
+            "add_download",
+            json!({ "url": "https://youtu.be/abc", "quality": "audio" }),
+        );
         assert_eq!(added["isError"], false, "{added}");
         let listed = call(&mut api, "list_downloads", json!({ "status": "active" }));
         let text = listed["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("[0000000000000003] a.iso: downloading, 25% of 1000 B"), "{text}");
-        call(&mut api, "pause_download", json!({ "id": "0000000000000003" }));
-        assert_eq!(*fake.0.lock().unwrap(), ["https://youtu.be/abc audio", "pause 3"]);
+        assert!(
+            text.contains("[0000000000000003] a.iso: downloading, 25% of 1000 B"),
+            "{text}"
+        );
+        call(
+            &mut api,
+            "pause_download",
+            json!({ "id": "0000000000000003" }),
+        );
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            ["https://youtu.be/abc audio", "pause 3"]
+        );
     }
 }

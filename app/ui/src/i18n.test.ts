@@ -121,7 +121,9 @@ test("upstream settings, phone, AI and video extras have bilingual messages", ()
   assert.equal(translate("zh-CN", "settings.categoriesCount", { count: 6 }), "6 个分类");
   assert.equal(translate("en", "settings.categoriesCount", { count: 6 }), "6 categories");
   assert.equal(translate("zh-CN", "categories.invalidFolder", { name: "Video" }), "“Video”的文件夹无效。");
-  assert.equal(translate("zh-CN", "categories.moved", { types: "mp4; mkv", name: "Video" }), "已将 mp4; mkv 移至Video");
+  const moved = translate("zh-CN", "categories.movedFrom", { types: ".mp4", source: "音乐" });
+  assert.equal(moved, ".mp4（来自音乐）");
+  assert.equal(translate("zh-CN", "categories.moved", { types: moved, name: "视频" }), "已将.mp4（来自音乐）移至视频");
   assert.equal(translate("en", "categories.moved", { types: "mp4; mkv", name: "Video" }), "Moved mp4; mkv to Video");
 });
 
