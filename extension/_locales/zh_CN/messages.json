@@ -42,6 +42,7 @@
   "sent": { "message": "已发送", "description": "下载已发送到桌面" },
   "extensionUpdated": { "message": "SwiftDL 扩展已更新。请刷新此页面后重试。", "description": "旧内容脚本恢复说明" },
   "responseLost": { "message": "扩展未应答，请重试；若仍无响应，请刷新此页面。", "description": "后台响应通道关闭但未确认上下文失效" },
+  "grabResponseLost": { "message": "未收到确认，请先查看 SwiftDL 下载列表再重试。", "description": "下载可能已发送但响应丢失；不自动重发" },
   "notSetUp": { "message": "此浏览器尚未设置 SwiftDL。请先打开一次 SwiftDL 应用，然后重试。", "description": "原生助手设置错误" },
   "couldNotTakeDownload": { "message": "SwiftDL 无法接收此下载：$ERROR$。", "description": "桌面拒绝下载，后接原始错误", "placeholders": { "error": { "content": "$1", "example": "Connection refused" } } },
   "noAnswer": { "message": "应用没有响应", "description": "桌面应用没有响应" },

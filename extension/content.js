@@ -13,7 +13,7 @@
   // A reloaded extension invalidates i18n as well as messaging in old pages.
   // Cache the short strings needed to build or recover the overlay after a
   // reload; other messages are read only while the runtime is valid.
-  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated", "responseLost"].map((key) => [key, t(key)]));
+  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated", "responseLost", "grabResponseLost"].map((key) => [key, t(key)]));
   const extensionUpdated = cached.extensionUpdated;
   // A worker restart can close the response channel just before runtime.id is
   // cleared. The channel alone does not prove that this page is stale.
@@ -324,7 +324,14 @@
     setOpen(false);
     label(cached.sending);
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (e) { res = { ok: false, error: String(e?.message || e) }; }
+    try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (error) {
+      label();
+      const reason = responseLost(error) ? contextLost(error) ? extensionUpdated : cached.grabResponseLost : failure(String(error?.message || error));
+      note(`<span class="err">${reason}</span>`);
+      setOpen(true);
+      setTimeout(() => { setOpen(false); scheduleHide(); }, 7000);
+      return;
+    }
     if (res?.ok) {
       label(cached.sent, true);
       setTimeout(() => { label(); scheduleHide(); }, 1800);
