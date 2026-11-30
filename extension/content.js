@@ -326,7 +326,7 @@
     let res;
     try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (error) {
       label();
-      const reason = responseLost(error) ? contextLost(error) ? extensionUpdated : cached.grabResponseLost : failure(String(error?.message || error));
+      const reason = responseLost(error) ? cached.grabResponseLost : failure(String(error?.message || error));
       note(`<span class="err">${reason}</span>`);
       setOpen(true);
       setTimeout(() => { setOpen(false); scheduleHide(); }, 7000);
