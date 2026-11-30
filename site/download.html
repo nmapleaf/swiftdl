@@ -147,7 +147,10 @@ cargo tauri build</code></pre>
 
       renderPlatforms(document.getElementById("platforms"), latest);
 
-      document.getElementById("versions").innerHTML = releases.map(versionBlock).join("");
+      const published = releases.filter((release) => release.tag_name);
+      document.getElementById("versions").innerHTML = published.length
+        ? published.map(versionBlock).join("")
+        : `<p class="text-muted">No public releases are available yet. <a class="text-accent" href="${latest.html_url}" target="_blank" rel="noopener">See Releases on GitHub</a>.</p>`;
     })();
   </script>
 </body>
