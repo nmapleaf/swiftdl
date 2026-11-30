@@ -155,9 +155,9 @@
       // The pointer moved off during the countdown: it was only passing.
       if (leftAt > started && !open) return;
       const info = await askPage();
-      if (!info?.id || info.live || prepared.has(info.id) || !video) return;
+      if (!chrome.runtime?.id || !info?.id || info.live || prepared.has(info.id) || !video) return;
       prepared.add(info.id);
-      chrome.runtime.sendMessage({ type: "prepare", url: `https://www.youtube.com/watch?v=${info.id}` }).catch(() => {});
+      try { await chrome.runtime.sendMessage({ type: "prepare", url: `https://www.youtube.com/watch?v=${info.id}` }); } catch { /* prefetch is optional */ }
     }, 1000);
   }
 
