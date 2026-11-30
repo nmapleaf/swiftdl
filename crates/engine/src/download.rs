@@ -101,7 +101,11 @@ impl Shared {
 
     fn remaining_ranges(&self) -> Vec<(u64, u64)> {
         let t = self.table.lock().unwrap();
-        t.segments.iter().map(|s| s.range()).filter(|(p, e)| p < e).collect()
+        t.segments
+            .iter()
+            .map(|s| s.range())
+            .filter(|(p, e)| p < e)
+            .collect()
     }
 
     fn remaining_bytes(&self) -> u64 {
@@ -117,7 +121,9 @@ impl Shared {
     }
 
     fn publish(&self, size: u64) {
-        self.progress.downloaded.store(size - self.remaining_bytes(), Ordering::Relaxed);
+        self.progress
+            .downloaded
+            .store(size - self.remaining_bytes(), Ordering::Relaxed);
         *self.progress.remaining.lock().unwrap() = self.remaining_ranges();
         *self.progress.segments.lock().unwrap() = self.spans();
     }
@@ -173,17 +179,32 @@ pub async fn run(
         _ = cancel.cancelled() => return Ok(Outcome::Paused),
     };
     if let Some(dir) = req.dest.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("could not create {}", dir.display()))?;
     }
-    progress.total.store(remote.size.unwrap_or(0), Ordering::Relaxed);
-    progress.resumable.store(remote.resumable, Ordering::Relaxed);
+    progress
+        .total
+        .store(remote.size.unwrap_or(0), Ordering::Relaxed);
+    progress
+        .resumable
+        .store(remote.resumable, Ordering::Relaxed);
 
     let part = part_path(&req.dest);
     let state_path = append_ext(&req.dest, "swiftdl");
     let outcome = match (remote.resumable, remote.size) {
         (true, Some(size)) => {
-            download_segmented(client.clone(), req, &remote, size, &part, &state_path, progress, cancel, limiter)
-                .await?
+            download_segmented(
+                client.clone(),
+                req,
+                &remote,
+                size,
+                &part,
+                &state_path,
+                progress,
+                cancel,
+                limiter,
+            )
+            .await?
         }
         _ => download_single(client, req, &remote, &part, progress, cancel, limiter).await?,
     };
@@ -192,7 +213,8 @@ pub async fn run(
         if req.dest.exists() {
             std::fs::remove_file(&req.dest)?;
         }
-        std::fs::rename(&part, &req.dest).with_context(|| format!("could not rename to {}", req.dest.display()))?;
+        std::fs::rename(&part, &req.dest)
+            .with_context(|| format!("could not rename to {}", req.dest.display()))?;
     }
     Ok(outcome)
 }
@@ -217,7 +239,11 @@ async fn download_segmented(
     let (file, ranges) = match saved {
         Some(s) => (OpenOptions::new().write(true).open(part)?, s.segments),
         None => {
-            let file = OpenOptions::new().create(true).write(true).truncate(true).open(part)?;
+            let file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(part)?;
             // Reserve the full size up front so segments can write anywhere
             // and there is no join step at the end.
             file.set_len(size).context("not enough disk space?")?;
@@ -233,7 +259,10 @@ async fn download_segmented(
         headers: req.headers.clone(),
         file,
         table: Mutex::new(Table {
-            segments: ranges.into_iter().map(|(p, e)| Arc::new(Segment::new(p, e))).collect(),
+            segments: ranges
+                .into_iter()
+                .map(|(p, e)| Arc::new(Segment::new(p, e)))
+                .collect(),
             next: 0,
         }),
         progress: progress.clone(),
@@ -247,11 +276,18 @@ async fn download_segmented(
             size,
             etag: remote.etag.clone(),
             last_modified: remote.last_modified.clone(),
+            final_url: Some(remote.url.clone()),
             segments: vec![],
         };
         let shared = shared.clone();
         let state_path = state_path.to_path_buf();
-        move || SavedState { segments: shared.remaining_ranges(), ..meta.clone() }.save(&state_path)
+        move || {
+            SavedState {
+                segments: shared.remaining_ranges(),
+                ..meta.clone()
+            }
+            .save(&state_path)
+        }
     };
 
     let background = {
@@ -311,10 +347,17 @@ async fn download_segmented(
 /// report the same size.
 async fn usable_mirrors(client: &Client, req: &Request, size: u64) -> Vec<String> {
     let checks = req.mirrors.iter().map(|m| async move {
-        let r = tokio::time::timeout(Duration::from_secs(10), probe(client, m, &req.headers)).await.ok()?.ok()?;
+        let r = tokio::time::timeout(Duration::from_secs(10), probe(client, m, &req.headers))
+            .await
+            .ok()?
+            .ok()?;
         (r.resumable && r.size == Some(size)).then_some(r.url)
     });
-    futures_util::future::join_all(checks).await.into_iter().flatten().collect()
+    futures_util::future::join_all(checks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// One connection's life: take a segment, download it, take another (or
@@ -417,7 +460,12 @@ async fn download_single(
     limiter: Arc<SpeedLimiter>,
 ) -> Result<Outcome> {
     use std::io::Write;
-    let resp = client.get(&remote.url).headers(req.headers.clone()).send().await?.error_for_status()?;
+    let resp = client
+        .get(&remote.url)
+        .headers(req.headers.clone())
+        .send()
+        .await?
+        .error_for_status()?;
     let mut file = std::io::BufWriter::new(File::create(part)?);
     let mut body = resp.bytes_stream();
     progress.downloaded.store(0, Ordering::Relaxed);
@@ -432,7 +480,9 @@ async fn download_single(
             let chunk = chunk?;
             limiter.take(chunk.len()).await;
             file.write_all(&chunk)?;
-            progress.downloaded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            progress
+                .downloaded
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
         }
         file.flush()?;
         Ok(Outcome::Completed)
@@ -450,8 +500,15 @@ pub fn resolve_dest(dir: &Path, filename: &str) -> PathBuf {
     if !path.exists() || part_path(&path).exists() {
         return path;
     }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     (1..)
         .map(|i| path.with_file_name(format!("{stem} ({i}){ext}")))
         .find(|p| !p.exists() && !part_path(p).exists())
@@ -468,9 +525,100 @@ pub fn part_path(dest: &Path) -> PathBuf {
 /// validators are still checked when it resumes, so a different file starts over.
 pub fn rebase_saved(dest: &Path, new_url: &str) -> bool {
     let path = append_ext(dest, "swiftdl");
-    let Some(mut s) = SavedState::load(&path) else { return false };
+    let Some(mut s) = SavedState::load(&path) else {
+        return false;
+    };
     s.url = new_url.to_string();
     s.save(&path).is_ok()
+}
+
+/// Whether the browser's fresh URL is a safe replacement for the original
+/// URL of this stopped item. Only a single explicitly token-like query value
+/// may change: arbitrary resource IDs and query rewrites are independent
+/// downloads. A changed resource can never inherit another item's bytes.
+fn token_refresh(old_url: &str, new_url: &str) -> bool {
+    let (Ok(old), Ok(new)) = (reqwest::Url::parse(old_url), reqwest::Url::parse(new_url)) else {
+        return false;
+    };
+    if !matches!(old.scheme(), "http" | "https")
+        || old.scheme() != new.scheme()
+        || old.host_str() != new.host_str()
+        || old.port_or_known_default() != new.port_or_known_default()
+        || old.path() != new.path()
+        || old.query() == new.query()
+    {
+        return false;
+    }
+    let old_params: Vec<_> = old.query_pairs().collect();
+    let new_params: Vec<_> = new.query_pairs().collect();
+    if old_params.len() != new_params.len() {
+        return false;
+    }
+    let mut changed = 0;
+    for ((old_key, old_value), (new_key, new_value)) in old_params.iter().zip(&new_params) {
+        if old_key != new_key {
+            return false;
+        }
+        if old_value == new_value {
+            continue;
+        }
+        let token_key = matches!(
+            old_key.to_ascii_lowercase().as_str(),
+            "token"
+                | "sig"
+                | "signature"
+                | "x-amz-signature"
+                | "x-amz-credential"
+                | "x-amz-date"
+                | "x-amz-expires"
+                | "x-amz-security-token"
+                | "x-goog-signature"
+                | "x-goog-credential"
+                | "x-goog-date"
+                | "expires"
+                | "expire"
+                | "exp"
+        );
+        if !token_key || old_value.is_empty() || new_value.is_empty() {
+            return false;
+        }
+        changed += 1;
+    }
+    changed == 1
+}
+
+/// Automatic continuation additionally needs the saved filename to match
+/// the new remote name. Every caller supplies the original and fresh URL of
+/// the same queue item, never another item chosen by name or size alone.
+pub fn saved_match_for_url(
+    dest: &Path,
+    remote: &crate::RemoteFile,
+    old_url: &str,
+    new_url: &str,
+) -> Option<bool> {
+    if old_url != new_url && !token_refresh(old_url, new_url) {
+        return None;
+    }
+    let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
+    // The entry URL can redirect to a different resource. Only a record
+    // written by this version proves the old final resource identity.
+    let final_url = s.final_url.as_deref()?;
+    if final_url != remote.url && !token_refresh(final_url, &remote.url) {
+        return None;
+    }
+    let size = remote.size?;
+    if s.size != size || !remote.resumable {
+        return None;
+    }
+    let differs =
+        |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(a), Some(b)) if a != b);
+    if differs(&s.etag, &remote.etag) || differs(&s.last_modified, &remote.last_modified) {
+        return None;
+    }
+    fn strong_etag(etag: &Option<String>) -> Option<&str> {
+        etag.as_deref().filter(|e| !e.starts_with("W/"))
+    }
+    Some(matches!((strong_etag(&s.etag), strong_etag(&remote.etag)), (Some(a), Some(b)) if a == b))
 }
 
 pub fn saved_remaining(dest: &Path) -> Option<Vec<(u64, u64)>> {
@@ -491,16 +639,294 @@ mod rebase_tests {
     #[test]
     fn a_refreshed_link_keeps_its_progress() {
         let dest = std::env::temp_dir().join("swiftdl-rebase-test.bin");
-        let state = SavedState { url: "https://x/f?token=old".into(), size: 100, etag: Some("e".into()), last_modified: None, segments: vec![(40, 100)] };
+        let state = SavedState {
+            url: "https://x/f?token=old".into(),
+            size: 100,
+            etag: Some("e".into()),
+            last_modified: None,
+            final_url: None,
+            segments: vec![(40, 100)],
+        };
         state.save(&append_ext(&dest, "swiftdl")).unwrap();
-        assert!(!state.matches("https://x/f?token=new", 100, &Some("e".into()), &None), "a different address would start over");
+        assert!(
+            !state.matches("https://x/f?token=new", 100, &Some("e".into()), &None),
+            "a different address would start over"
+        );
         assert!(rebase_saved(&dest, "https://x/f?token=new"));
         let moved = SavedState::load(&append_ext(&dest, "swiftdl")).unwrap();
         assert!(moved.matches("https://x/f?token=new", 100, &Some("e".into()), &None));
-        assert!(!moved.matches("https://x/f?token=new", 101, &Some("e".into()), &None), "a different size still starts over");
+        assert!(
+            !moved.matches("https://x/f?token=new", 101, &Some("e".into()), &None),
+            "a different size still starts over"
+        );
         assert_eq!(moved.segments, vec![(40, 100)]);
         let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
-        assert!(!rebase_saved(&dest, "https://x/f"), "nothing saved, nothing to move");
+        assert!(
+            !rebase_saved(&dest, "https://x/f"),
+            "nothing saved, nothing to move"
+        );
+    }
+
+    #[test]
+    fn tells_whether_a_new_link_is_the_same_file() {
+        let dest = std::env::temp_dir().join("swiftdl-match-test.bin");
+        let old_url = "https://x/f?token=old";
+        let new_url = "https://x/f?token=new";
+        let matches = |dest: &Path, remote: &crate::RemoteFile| {
+            saved_match_for_url(dest, remote, old_url, new_url)
+        };
+        let saved = |etag: Option<&str>| {
+            SavedState {
+                url: old_url.into(),
+                size: 100,
+                etag: etag.map(Into::into),
+                last_modified: None,
+                final_url: Some(old_url.into()),
+                segments: vec![(40, 100)],
+            }
+            .save(&append_ext(&dest, "swiftdl"))
+            .unwrap()
+        };
+        let remote = |size, etag: Option<&str>| crate::RemoteFile {
+            url: new_url.into(),
+            size: Some(size),
+            resumable: true,
+            filename: "f.bin".into(),
+            etag: etag.map(Into::into),
+            last_modified: None,
+        };
+        saved(Some("e1"));
+        assert_eq!(matches(&dest, &remote(100, Some("e1"))), Some(true));
+        assert_eq!(
+            matches(&dest, &remote(100, Some("W/\"e1\""))),
+            None,
+            "a weak validator is not the same byte version"
+        );
+        assert_eq!(
+            matches(&dest, &remote(100, Some("e2"))),
+            None,
+            "a new version of the file"
+        );
+        assert_eq!(
+            matches(&dest, &remote(101, Some("e1"))),
+            None,
+            "a different size"
+        );
+        assert_eq!(
+            matches(&dest, &remote(100, None)),
+            Some(false),
+            "only the size to go on"
+        );
+        saved(None);
+        assert_eq!(matches(&dest, &remote(100, Some("e1"))), Some(false));
+        saved(None);
+        let mut dated = remote(100, None);
+        dated.last_modified = Some("Mon, 30 Nov 2026 00:00:00 GMT".into());
+        assert_eq!(
+            matches(&dest, &dated),
+            Some(false),
+            "a timestamp alone is not a byte validator"
+        );
+        let same_date = SavedState {
+            url: old_url.into(),
+            size: 100,
+            etag: None,
+            last_modified: dated.last_modified.clone(),
+            final_url: Some(old_url.into()),
+            segments: vec![(40, 100)],
+        };
+        same_date.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &dated),
+            Some(false),
+            "the same timestamp may describe another resource"
+        );
+        saved(Some("e1"));
+        let mut other = remote(100, Some("e1"));
+        other.url = "https://other.invalid/f?token=new".into();
+        assert_eq!(
+            matches(&dest, &other),
+            None,
+            "an ETag is not globally unique"
+        );
+        other.url = "https://x/another-file?token=new".into();
+        assert_eq!(
+            matches(&dest, &other),
+            None,
+            "a different resource path is not a token refresh"
+        );
+        let mut resource = remote(100, Some("e1"));
+        resource.url = "https://x/download?id=B".into();
+        assert_eq!(
+            saved_match_for_url(&dest, &resource, "https://x/download?id=A", &resource.url),
+            None,
+            "a resource id is not a refresh token even with the same ETag"
+        );
+        resource.url = "https://x/f?token=new&policy=another".into();
+        assert_eq!(
+            saved_match_for_url(
+                &dest,
+                &resource,
+                "https://x/f?token=old&policy=original",
+                &resource.url
+            ),
+            None,
+            "signed policy and other query changes are not assumed equivalent"
+        );
+        resource.url = "https://x/f?token=new".into();
+        assert_eq!(
+            matches(&dest, &resource),
+            Some(true),
+            "a recognized one-token refresh with matching bytes validators"
+        );
+        let redirected = SavedState {
+            final_url: Some("https://x/f?token=old".into()),
+            ..SavedState::load(&append_ext(&dest, "swiftdl")).unwrap()
+        };
+        redirected.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &resource),
+            Some(true),
+            "the probe records and verifies the final resource URL"
+        );
+        let mut unchanged_cdn = resource.clone();
+        unchanged_cdn.url = "https://cdn.x/file?signature=stable".into();
+        let redirected = SavedState {
+            final_url: Some(unchanged_cdn.url.clone()),
+            ..SavedState::load(&append_ext(&dest, "swiftdl")).unwrap()
+        };
+        redirected.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &unchanged_cdn),
+            Some(true),
+            "an entry-token refresh may leave the final CDN URL unchanged"
+        );
+        let mut moved = resource.clone();
+        moved.url = "https://x/another-file?token=new".into();
+        assert_eq!(
+            matches(&dest, &moved),
+            None,
+            "the same entry URL must not hide a redirect to another resource"
+        );
+        let legacy = SavedState {
+            final_url: None,
+            ..redirected
+        };
+        legacy.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &resource),
+            None,
+            "legacy records without a final resource do not auto-continue"
+        );
+        let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
+        assert_eq!(
+            matches(&dest, &remote(100, Some("e1"))),
+            None,
+            "nothing saved"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unverified_refresh_never_mixes_old_and_new_bytes() {
+        use std::io::{Read as _, Write as _};
+        let new = Arc::new(
+            b"NEW VERSION: every byte comes from the refreshed resource, never the old prefix."
+                .to_vec(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = new.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let data = served.clone();
+                std::thread::spawn(move || {
+                    let mut s = stream;
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (a, b) = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(str::to_string)
+                        })
+                        .and_then(|r| {
+                            r.trim()
+                                .split_once('-')
+                                .map(|(a, b)| (a.to_string(), b.to_string()))
+                        })
+                        .unwrap_or(("0".into(), "0".into()));
+                    let a: usize = a.parse().unwrap_or(0);
+                    let b: usize = b.parse().unwrap_or(0);
+                    let end = b.min(data.len() - 1);
+                    let body = &data[a.min(end)..=end];
+                    let headers = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{end}/{}\r\nContent-Length: {}\r\nLast-Modified: Mon, 30 Nov 2026 00:00:00 GMT\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        body.len()
+                    );
+                    let _ = s.write_all(headers.as_bytes());
+                    let _ = s.write_all(body);
+                });
+            }
+        });
+        for label in ["same timestamp", "no validator"] {
+            let dest = std::env::temp_dir().join(
+                format!("swiftdl-refresh-bytes-{}-{label}.bin", std::process::id())
+                    .replace(' ', "-"),
+            );
+            let part = append_ext(&dest, "part");
+            let mut old =
+                b"OLD PREFIX: these bytes must not survive an unverified refresh!!!!!!!!".to_vec();
+            old.resize(new.len(), b'!');
+            std::fs::write(&part, old).unwrap();
+            let state = SavedState {
+                url: "https://old.invalid/file".into(),
+                size: new.len() as u64,
+                etag: None,
+                last_modified: (label == "same timestamp")
+                    .then(|| "Mon, 30 Nov 2026 00:00:00 GMT".into()),
+                final_url: None,
+                segments: vec![(32, new.len() as u64)],
+            };
+            state.save(&append_ext(&dest, "swiftdl")).unwrap();
+            let url = format!("http://127.0.0.1:{port}/file.bin");
+            let client = build_client().unwrap();
+            let remote = probe(&client, &url, &Default::default()).await.unwrap();
+            let reuse =
+                saved_match_for_url(&dest, &remote, "https://old.invalid/file", &url) == Some(true);
+            assert!(
+                !reuse,
+                "{label} cannot establish that old and new bytes are the same version"
+            );
+            let req = Request {
+                url,
+                dest: dest.clone(),
+                connections: 2,
+                headers: Default::default(),
+                restart: !reuse,
+                mirrors: vec![],
+            };
+            let out = run(
+                &client,
+                &req,
+                Default::default(),
+                CancellationToken::new(),
+                Arc::new(SpeedLimiter::new(0)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out, Outcome::Completed);
+            assert_eq!(
+                std::fs::read(&dest).unwrap(),
+                *new,
+                "{label} produced a mixed file"
+            );
+            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(append_ext(&dest, "swiftdl"));
+        }
     }
 }
 
@@ -524,11 +950,20 @@ mod mirror_tests {
                     let n = s.read(&mut buf).unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]).to_string();
                     hits.fetch_add(1, Ordering::Relaxed);
-                    let range = head.lines().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=").map(str::to_string)).unwrap_or_default();
+                    let range = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
                     let (a, b) = range.trim().split_once('-').unwrap_or(("0", "0"));
                     let (a, b): (usize, usize) = (a.parse().unwrap_or(0), b.parse().unwrap_or(0));
                     if flaky && a != 0 {
-                        let _ = s.write_all(b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = s.write_all(
+                            b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                         return;
                     }
                     let end = b.min(data.len() - 1);
@@ -542,11 +977,27 @@ mod mirror_tests {
     }
 
     async fn download(urls: Vec<String>, name: &str) -> Vec<u8> {
-        let dest = std::env::temp_dir().join(format!("swiftdl-mirror-{name}-{}.bin", std::process::id()));
+        let dest =
+            std::env::temp_dir().join(format!("swiftdl-mirror-{name}-{}.bin", std::process::id()));
         let _ = std::fs::remove_file(&dest);
-        let req = Request { url: urls[0].clone(), dest: dest.clone(), connections: 4, headers: Default::default(), restart: true, mirrors: urls[1..].to_vec() };
+        let req = Request {
+            url: urls[0].clone(),
+            dest: dest.clone(),
+            connections: 4,
+            headers: Default::default(),
+            restart: true,
+            mirrors: urls[1..].to_vec(),
+        };
         let client = build_client().unwrap();
-        let out = run(&client, &req, Arc::new(Progress::default()), CancellationToken::new(), Arc::new(SpeedLimiter::new(0))).await.unwrap();
+        let out = run(
+            &client,
+            &req,
+            Arc::new(Progress::default()),
+            CancellationToken::new(),
+            Arc::new(SpeedLimiter::new(0)),
+        )
+        .await
+        .unwrap();
         assert_eq!(out, Outcome::Completed);
         let got = std::fs::read(&dest).unwrap();
         let _ = std::fs::remove_file(&dest);
@@ -556,7 +1007,12 @@ mod mirror_tests {
     #[tokio::test]
     async fn mirrors_share_the_download_and_cover_for_a_failing_one() {
         let data: Arc<Vec<u8>> = Arc::new((0..2_000_000u32).map(|i| (i % 251) as u8).collect());
-        let (ha, hb, hc, hd) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (ha, hb, hc, hd) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         let a = serve(data.clone(), data.len(), false, ha.clone());
         let b = serve(data.clone(), data.len(), false, hb.clone());
         // Same bytes but it claims another size: must be left out.
@@ -566,8 +1022,15 @@ mod mirror_tests {
 
         let got = download(vec![a, b, wrong, flaky], "all").await;
         assert!(got == *data, "the file must come out byte for byte");
-        assert!(ha.load(Ordering::Relaxed) > 1 && hb.load(Ordering::Relaxed) > 1, "both good mirrors carried parts");
-        assert_eq!(hc.load(Ordering::Relaxed), 1, "a mirror with the wrong size is only asked once, for the check");
+        assert!(
+            ha.load(Ordering::Relaxed) > 1 && hb.load(Ordering::Relaxed) > 1,
+            "both good mirrors carried parts"
+        );
+        assert_eq!(
+            hc.load(Ordering::Relaxed),
+            1,
+            "a mirror with the wrong size is only asked once, for the check"
+        );
     }
 }
 
@@ -585,7 +1048,9 @@ mod socks_tests {
             for mut s in listener.incoming().flatten() {
                 let mut buf = [0u8; 1024];
                 let _ = s.read(&mut buf);
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi",
+                );
             }
         });
         port
@@ -620,11 +1085,16 @@ mod socks_tests {
                     };
                     client.read_exact(&mut b[..2]).unwrap();
                     let port = u16::from_be_bytes([b[0], b[1]]);
-                    let Ok(target) = TcpStream::connect((host.as_str(), port)) else { return };
+                    let Ok(target) = TcpStream::connect((host.as_str(), port)) else {
+                        return;
+                    };
                     client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
                     hits.fetch_add(1, Ordering::Relaxed);
-                    let (mut c2, mut t2) = (client.try_clone().unwrap(), target.try_clone().unwrap());
-                    std::thread::spawn(move || { let _ = std::io::copy(&mut c2, &mut t2); });
+                    let (mut c2, mut t2) =
+                        (client.try_clone().unwrap(), target.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut c2, &mut t2);
+                    });
                     let mut target = target;
                     let _ = std::io::copy(&mut target, &mut client);
                 });
@@ -639,8 +1109,18 @@ mod socks_tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let proxy = socks(hits.clone());
         let client = build_client_opts(&format!("socks5h://127.0.0.1:{proxy}"), "").unwrap();
-        let body = client.get(format!("http://localhost:{target}/")).send().await.unwrap().text().await.unwrap();
+        let body = client
+            .get(format!("http://localhost:{target}/"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert_eq!(body, "hi");
-        assert!(hits.load(Ordering::Relaxed) >= 1, "the request went through the proxy");
+        assert!(
+            hits.load(Ordering::Relaxed) >= 1,
+            "the request went through the proxy"
+        );
     }
 }

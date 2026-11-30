@@ -123,6 +123,7 @@ SwiftDL checks the file before downloading: its real name, size, type and whethe
 
 - **YouTube and most video sites,** in any quality from 4K and **HDR** down to audio only.
 - **Whole playlists:** pick the videos you want, as video or audio.
+- **Subtitles, cover and chapters** saved into the video, and **SponsorBlock** to mark or cut out sponsor reads.
 - **Streams (HLS and DASH)** are fetched many pieces at a time, not one by one.
 - **Skip the window** if you like: start straight away at your usual quality.
 
@@ -146,6 +147,8 @@ SwiftDL checks the file before downloading: its real name, size, type and whethe
 - **Schedule.** Hold the queue until a set time, then quit, sleep or shut down when everything is done.
 - **Select several downloads** and pause, resume or remove them together.
 - **Command palette.** Press <kbd>Ctrl</kbd> <kbd>K</kbd> to find a download or run any action.
+- **Works with AI assistants.** SwiftDL is an MCP server: ask Claude to download a link or check on your downloads.
+- **Connect your phone with a QR code:** send links to your PC and follow downloads from your phone, on the same Wi-Fi.
 - **Remote control.** An aria2-compatible API for tools like AriaNg and scripts, and a web page to follow downloads from your phone. Off by default, and protected by a secret.
 
 **Network**
@@ -153,6 +156,7 @@ SwiftDL checks the file before downloading: its real name, size, type and whethe
 - **Proxies,** including SOCKS5, or your system's proxy settings.
 - **Send downloads out through one network adapter,** so if your VPN drops, downloads stop instead of leaking.
 - **Watch the clipboard** for links, if you turn it on.
+- **Expired links pick up where they stopped.** When a download's link expires, click it on the website again: SwiftDL checks it's the same file and continues, instead of starting over.
 
 **Everyday**
 

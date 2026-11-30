@@ -7,7 +7,7 @@ import "./styles.css";
 import "./download.css";
 import { invoke, listen, currentWindow, LogicalSize, $ } from "./api";
 import type { Item, Incoming, Header, MediaInfo, TorrentInfo, AddRequest, ProbeInfo, Settings, Quality } from "./api";
-import { icon, CATS, catOf, bytes, speed, dur, esc, host, catInfo, segBar } from "./util";
+import { icon, CATS, catOf, catDir, bytes, speed, dur, esc, host, catInfo, segBar } from "./util";
 import { normalizeLanguage, translate, messages, type MessageKey } from "./i18n";
 
 let language = normalizeLanguage(null);
@@ -118,15 +118,15 @@ function localizedNote(note: string) {
   if (note === "Merging video and audio") return t("download.merging");
   if (note === "Finishing") return t("download.finishing");
   if (note === "Checking the file") return t("download.checkingFile");
+  if (note === "Adding subtitles") return t("download.addingSubtitles");
+  if (note === "Removing sponsor segments") return t("download.removingSponsors");
+  if (note === "Adding title and cover") return t("download.addingMetadata");
   return note;
 }
 
 
 // Adds the download, or shows why it couldn't be added above the buttons
 // (a failed click must never just do nothing). Returns its id, or null.
-/** `dir` plus a subfolder, with the separator the folder already uses. A
- *  backslash on Linux made a folder literally named "Downloads\Video" (#26). */
-const inFolder = (dir: string, sub: string) => `${dir}${dir.includes("\\") && !dir.includes("/") ? "\\" : "/"}${sub}`;
 
 async function addDownload(req: AddRequest): Promise<number | null> {
   view.querySelector<HTMLElement>(".add-err")?.remove();
@@ -157,7 +157,7 @@ async function confirmView(token: number) {
   if (await invoke("is_media_url", { url: inc.url })) return mediaView(token, inc, settings, headers);
   if (await invoke("is_torrent_url", { url: inc.url, filename: inc.filename || null })) return torrentView(token, inc, settings, headers);
 
-  const dirFor = (cat: string) => (settings.sortIntoCategories && cat !== "Other" ? inFolder(settings.downloadDir, cat) : settings.downloadDir);
+  const dirFor = (cat: string) => catDir(settings, cat);
   view.innerHTML = `
     <div class="d-head"><span id="c-tile">${glyph("Other")}</span><div class="d-name"><input id="c-name" spellcheck="false" placeholder="${esc(t("download.gettingFile"))}" data-i18n-placeholder="download.gettingFile"><div class="d-sub"><span class="st">${esc(host(inc.url))}</span></div></div></div>
     <div class="kv">
@@ -229,7 +229,7 @@ async function mediaView(token: number, inc: Incoming, settings: Settings, heade
   confirmation = null;
   mediaQualities = [];
   let dir = settings.downloadDir, dirTouched = false, info: MediaInfo | null = null;
-  const dirFor = (cat: string) => (settings.sortIntoCategories && cat !== "Other" ? inFolder(settings.downloadDir, cat) : settings.downloadDir);
+  const dirFor = (cat: string) => catDir(settings, cat);
   view.innerHTML = `
     <div class="d-head"><span id="c-tile">${glyph("Video")}</span><div class="d-name"><input id="c-name" spellcheck="false" placeholder="${esc(t("download.gettingVideo"))}" data-i18n-placeholder="download.gettingVideo"><div class="d-sub"><span class="st">${esc(host(inc.url))}</span></div></div></div>
     <div class="kv">

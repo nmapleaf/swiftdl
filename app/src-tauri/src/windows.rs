@@ -12,7 +12,12 @@ pub fn polish(window: &WebviewWindow) {
         use std::ffi::c_void;
         #[link(name = "dwmapi")]
         unsafe extern "system" {
-            fn DwmSetWindowAttribute(hwnd: *mut c_void, attr: u32, value: *const c_void, size: u32) -> i32;
+            fn DwmSetWindowAttribute(
+                hwnd: *mut c_void,
+                attr: u32,
+                value: *const c_void,
+                size: u32,
+            ) -> i32;
         }
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWA_BORDER_COLOR: u32 = 34;
@@ -20,8 +25,18 @@ pub fn polish(window: &WebviewWindow) {
         const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
         if let Ok(hwnd) = window.hwnd() {
             unsafe {
-                DwmSetWindowAttribute(hwnd.0, DWMWA_WINDOW_CORNER_PREFERENCE, (&DWMWCP_ROUND as *const u32).cast(), 4);
-                DwmSetWindowAttribute(hwnd.0, DWMWA_BORDER_COLOR, (&DWMWA_COLOR_NONE as *const u32).cast(), 4);
+                DwmSetWindowAttribute(
+                    hwnd.0,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&DWMWCP_ROUND as *const u32).cast(),
+                    4,
+                );
+                DwmSetWindowAttribute(
+                    hwnd.0,
+                    DWMWA_BORDER_COLOR,
+                    (&DWMWA_COLOR_NONE as *const u32).cast(),
+                    4,
+                );
             }
         }
     }
@@ -36,7 +51,7 @@ const WINDOW_WIDTH: f64 = 520.0 + 2.0 * 16.0;
 /// Windows only lets a background app flash its taskbar button, but a
 /// window that is briefly "always on top" still appears above everything;
 /// it then drops back to a normal window, staying in front.
-fn bring_to_front(w: &WebviewWindow) {
+fn bring_to_front<R: tauri::Runtime>(w: &WebviewWindow<R>) {
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_always_on_top(true);
@@ -65,29 +80,43 @@ fn bring_to_front(w: &WebviewWindow) {
 /// The window is built on its own thread. Building one on the main thread,
 /// which is where synchronous commands run, deadlocks WebView2 on Windows:
 /// pasting a YouTube link froze the whole app (#4).
-pub fn open(app: &AppHandle, label: &str, query: &str, title: &str) -> tauri::Result<()> {
+pub fn open<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    query: &str,
+    title: &str,
+) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window(label) {
         bring_to_front(&w);
         return Ok(());
     }
-    let (app, label, query, title) = (app.clone(), label.to_string(), query.to_string(), title.to_string());
+    let (app, label, query, title) = (
+        app.clone(),
+        label.to_string(),
+        query.to_string(),
+        title.to_string(),
+    );
     std::thread::spawn(move || {
         // Transparent and frameless: the page draws the whole window (rounded
         // card and shadow), so no native frame, border or unpainted edge shows.
-        let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(format!("download.html?{query}").into()))
-            .title(&title)
-            // Tall enough for the New download window with every row (it has
-            // grown since 0.4.0); the page then shrinks it to what it shows.
-            .inner_size(WINDOW_WIDTH, 470.0)
-            .resizable(false)
-            .maximizable(false)
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .center()
-            .focused(true)
-            .always_on_top(true)
-            .build();
+        let built = WebviewWindowBuilder::new(
+            &app,
+            &label,
+            WebviewUrl::App(format!("download.html?{query}").into()),
+        )
+        .title(&title)
+        // Tall enough for the New download window with every row (it has
+        // grown since 0.4.0); the page then shrinks it to what it shows.
+        .inner_size(WINDOW_WIDTH, 470.0)
+        .resizable(false)
+        .maximizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .center()
+        .focused(true)
+        .always_on_top(true)
+        .build();
         match built {
             Ok(w) => bring_to_front(&w),
             Err(e) => crate::log::line(&format!("could not open window {label}: {e:#}")),

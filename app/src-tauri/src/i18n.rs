@@ -24,6 +24,7 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "download.unpacked") => "解压完成",
         (Language::SimplifiedChinese, "download.unpackFailed") => "无法解压",
         (Language::SimplifiedChinese, "download.allFinished") => "所有下载已完成",
+        (Language::SimplifiedChinese, "download.continue") => "将使用新链接继续下载",
         (Language::SimplifiedChinese, "power.sleep") => "电脑将在几秒后进入睡眠。",
         (Language::SimplifiedChinese, "power.shutdownSoon") => "电脑即将关机。",
         (Language::SimplifiedChinese, "power.shutdown") => {
@@ -37,6 +38,7 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (_, "download.unpacked") => "Unpacked",
         (_, "download.unpackFailed") => "Couldn't unpack",
         (_, "download.allFinished") => "Downloads finished",
+        (_, "download.continue") => "Continuing with the new link",
         (_, "power.sleep") => "Going to sleep in a few seconds.",
         (_, "power.shutdownSoon") => "Shutting down soon.",
         (_, "power.shutdown") => "Shutting down in 60 seconds. To cancel, run: shutdown /a",
@@ -65,6 +67,20 @@ pub fn unpacked_body(saved: &str, name: &str, directory: &str) -> String {
     }
 }
 
+pub fn continue_body(saved: &str, name: &str) -> String {
+    match language(saved) {
+        Language::SimplifiedChinese => format!("{name} 将从上次停止的位置继续下载。"),
+        Language::English => format!("{name} picks up where it stopped."),
+    }
+}
+
+pub fn expired_link_error(saved: &str, original: &str) -> String {
+    match language(saved) {
+        Language::SimplifiedChinese => format!("链接已过期。请在网站上重新点击下载，SwiftDL 将从此处继续。({original})"),
+        Language::English => format!("The link expired. Click the download on the website again and SwiftDL continues from here. ({original})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Language, language, power_text, saved_text, unpacked_body};
@@ -78,6 +94,7 @@ mod tests {
         "download.unpacked",
         "download.unpackFailed",
         "download.allFinished",
+        "download.continue",
         "power.sleep",
         "power.shutdown",
         "power.shutdownSoon",
@@ -106,6 +123,21 @@ mod tests {
     fn unpack_body_keeps_the_file_name_and_path_verbatim() {
         assert_eq!(unpacked_body("zh-CN", "原 文件.zip", "/tmp/输出 目录"), "原 文件.zip 已解压到 /tmp/输出 目录");
         assert_eq!(unpacked_body("en", "file.zip", "/tmp/folder name"), "file.zip is in /tmp/folder name");
+    }
+
+    #[test]
+    fn continue_body_keeps_the_file_name_verbatim() {
+        assert_eq!(super::continue_body("zh-CN", "原 文件.zip"), "原 文件.zip 将从上次停止的位置继续下载。");
+        assert_eq!(super::continue_body("en", "file.zip"), "file.zip picks up where it stopped.");
+    }
+
+    #[test]
+    fn expired_link_keeps_the_original_error_verbatim() {
+        for (saved, prefix) in [("en", "The link expired."), ("zh-CN", "链接已过期。")] {
+            let text = super::expired_link_error(saved, "server returned 403 Forbidden");
+            assert!(text.starts_with(prefix), "{text}");
+            assert!(text.ends_with("server returned 403 Forbidden)"), "{text}");
+        }
     }
 
     #[test]
