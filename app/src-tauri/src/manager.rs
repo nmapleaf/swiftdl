@@ -298,10 +298,13 @@ impl<R: Runtime> DownloadManager<R> {
                 .flat_map(|i| {
                     let mut state = i.path.as_os_str().to_owned();
                     state.push(".swiftdl");
+                    let mut temp = state.clone();
+                    temp.push(".tmp");
                     [
                         i.path.clone(),
                         swiftdl_engine::part_path(&i.path),
                         PathBuf::from(state),
+                        PathBuf::from(temp),
                     ]
                 })
                 .map(|p| path_key(&p))
@@ -1616,12 +1619,16 @@ fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> Pa
         .find(|path| {
             let mut state = path.as_os_str().to_owned();
             state.push(".swiftdl");
+            let mut temp = state.clone();
+            temp.push(".tmp");
             !occupied.contains(&path_key(path))
                 && !occupied.contains(&path_key(&swiftdl_engine::part_path(path)))
                 && !occupied.contains(&path_key(&PathBuf::from(&state)))
+                && !occupied.contains(&path_key(&PathBuf::from(&temp)))
                 && !path.exists()
                 && !swiftdl_engine::part_path(path).exists()
                 && !PathBuf::from(state).exists()
+                && !PathBuf::from(temp).exists()
         })
         .unwrap()
 }
@@ -1836,12 +1843,17 @@ mod lock_regression_tests {
             dir.join("a.bin"),
             dir.join("a.bin.part"),
             dir.join("a.bin.swiftdl"),
+            dir.join("a.bin.swiftdl.tmp"),
         ]
         .into_iter()
         .collect();
         assert_eq!(
             available_dest(&dir, "a.bin.part", &occupied),
             dir.join("a.bin (1).part")
+        );
+        assert_eq!(
+            available_dest(&dir, "a.bin.swiftdl.tmp", &occupied),
+            dir.join("a.bin.swiftdl (1).tmp")
         );
         let occupied: HashSet<PathBuf> = [dir.join("b.bin.part")].into_iter().collect();
         assert_eq!(

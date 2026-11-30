@@ -602,7 +602,8 @@ pub fn saved_match_for_url(
     let s = SavedState::load(&append_ext(dest, "swiftdl"))?;
     // The entry URL can redirect to a different resource. Only a record
     // written by this version proves the old final resource identity.
-    if !token_refresh(s.final_url.as_deref()?, &remote.url) {
+    let final_url = s.final_url.as_deref()?;
+    if final_url != remote.url && !token_refresh(final_url, &remote.url) {
         return None;
     }
     let size = remote.size?;
@@ -787,6 +788,18 @@ mod rebase_tests {
             matches(&dest, &resource),
             Some(true),
             "the probe records and verifies the final resource URL"
+        );
+        let mut unchanged_cdn = resource.clone();
+        unchanged_cdn.url = "https://cdn.x/file?signature=stable".into();
+        let redirected = SavedState {
+            final_url: Some(unchanged_cdn.url.clone()),
+            ..SavedState::load(&append_ext(&dest, "swiftdl")).unwrap()
+        };
+        redirected.save(&append_ext(&dest, "swiftdl")).unwrap();
+        assert_eq!(
+            matches(&dest, &unchanged_cdn),
+            Some(true),
+            "an entry-token refresh may leave the final CDN URL unchanged"
         );
         let mut moved = resource.clone();
         moved.url = "https://x/another-file?token=new".into();

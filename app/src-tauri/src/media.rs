@@ -1279,7 +1279,8 @@ async fn finish(
             dest.display(),
             tmp.display()
         ));
-    } else {
+    } else if !(succeeded && restored.as_ref().is_ok_and(|replaced| !*replaced)) {
+        // Preserve the isolated original when a user replacement wins.
         let _ = std::fs::remove_dir_all(&tmp);
     }
     if restored.as_ref().is_ok_and(|replaced| *replaced) {
@@ -1295,9 +1296,12 @@ async fn finish(
         // The user replaced the completed file while the tool was working.
         // Keep their bytes and let them retry extras instead of overwriting.
         Outcome::Paused
+    } else if restored.is_err() {
+        // A successful tool exit is not a successful file commit. Leave the
+        // completed original untouched and let the user retry the extras.
+        Outcome::Paused
     } else {
-        // A yt-dlp/commit failure leaves the completed original in place.
-        // Preserve the previous behaviour: extras are best-effort.
+        // A yt-dlp failure before any rewrite leaves the completed original.
         outcome
     }
 }
@@ -1344,19 +1348,31 @@ fn commit_extras(
     {
         return Ok(false);
     }
+    // Open the result before touching the completed original. A missing or
+    // unreadable staged file must never truncate the only good copy.
+    let mut processed = std::fs::File::open(staged)?;
     original.file.set_len(0)?;
     original.file.seek(SeekFrom::Start(0))?;
-    let mut processed = std::fs::File::open(staged)?;
-    if let Err(error) = std::io::copy(&mut processed, &mut original.file) {
-        // Best-effort restoration through the same stable file handle.
-        if let Ok(mut saved) = std::fs::File::open(backup) {
-            let _ = original.file.set_len(0);
-            let _ = original.file.seek(SeekFrom::Start(0));
-            let _ = std::io::copy(&mut saved, &mut original.file);
+    if let Err(error) = std::io::copy(&mut processed, &mut original.file)
+        .and_then(|_| original.file.flush())
+        .and_then(|_| original.file.sync_all())
+    {
+        // Once rewriting starts, completion requires a verified restoration.
+        // Keep the isolated backup on failure instead of reporting a truncated
+        // or partially flushed file as a completed download.
+        let restore = (|| -> std::io::Result<()> {
+            let mut saved = std::fs::File::open(backup)?;
+            original.file.set_len(0)?;
+            original.file.seek(SeekFrom::Start(0))?;
+            std::io::copy(&mut saved, &mut original.file)?;
+            original.file.flush()?;
+            original.file.sync_all()
+        })();
+        if restore.is_err() {
+            return Ok(false);
         }
         return Err(error);
     }
-    original.file.flush()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1863,6 +1879,32 @@ mod tests {
             !args.lines().any(|a| a == &dest.to_string_lossy()),
             "yt-dlp must work in its isolated folder: {args}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_staged_file_never_truncates_the_completed_download() {
+        let (dir, tools, job) = extras_fixture(
+            "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ] && [ -z \"$out\" ]; then out=\"$2\"; shift; fi; shift; done\nout=$(printf '%s' \"$out\" | sed 's/%%/%/g')\nchmod 000 \"$out\"\nexit 0\n",
+        );
+        let dest = job.dest.clone();
+        let out = tauri::async_runtime::block_on(finish(
+            &tools,
+            &job,
+            Outcome::Completed,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        ));
+        assert!(matches!(out, Outcome::Paused));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"completed video");
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".swiftdl-extras-")
+        }));
         let _ = std::fs::remove_dir_all(dir);
     }
 

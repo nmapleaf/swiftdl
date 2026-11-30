@@ -1353,10 +1353,10 @@ function renderPhoneDialog() {
       // A completed pairing syncs only the same Settings session. Closing
       // the child keeps the parent draft in step; closing Settings retires
       // the read-back so it cannot undo a later language/save.
-      if (request !== phoneRequest || session !== settingsRequest) return;
+      if (session !== settingsRequest || !$("dlg-settings").open) return;
       state.settings = s;
       renderSpeedSettings();
-      renderPhoneDialog();
+      if (request === phoneRequest) renderPhoneDialog();
     };
   }
 }
