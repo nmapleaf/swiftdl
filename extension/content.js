@@ -9,6 +9,16 @@
   if (window.__swiftdlLoaded) return;
   window.__swiftdlLoaded = true;
 
+  const t = (key, substitutions) => chrome.i18n.getMessage(key, substitutions);
+  // A reloaded extension invalidates i18n as well as messaging in old pages.
+  // Cache the short strings needed to build or recover the overlay after a
+  // reload; other messages are read only while the runtime is valid.
+  const cached = Object.fromEntries(["contentLanguage", "downloadWith", "downloadVideo", "sending", "sent", "audioOnly", "original", "readingQualities", "extensionUpdated", "responseLost", "grabResponseLost"].map((key) => [key, t(key)]));
+  const extensionUpdated = cached.extensionUpdated;
+  // A worker restart can close the response channel just before runtime.id is
+  // cleared. The channel alone does not prove that this page is stale.
+  const contextLost = (error) => /context invalidated/i.test(String(error?.message || error)) || !chrome.runtime?.id;
+  const responseLost = (error) => contextLost(error) || /message channel closed before a response was received|receiving end does not exist/i.test(String(error?.message || error));
   // Alt+click: skip SwiftDL for this download.
   document.addEventListener("click", (e) => {
     if (e.altKey && e.target.closest?.("a[href]")) chrome.runtime.sendMessage({ type: "bypass" }).catch(() => {});
@@ -37,6 +47,7 @@
 
   function build() {
     host = document.createElement("swiftdl-overlay");
+    host.lang = cached.contentLanguage;
     host.style.cssText = "all:initial;position:fixed;inset:0 auto auto 0;width:0;height:0;z-index:2147483647;";
     root = host.attachShadow({ mode: "closed" });
     root.innerHTML = `<style>
@@ -83,7 +94,7 @@
       .panel:not(.note) .msg { padding: 8px 8px 10px; color: #a4a8b1; }
       .msg.err { color: #f0b3ae; }
     </style>
-    <div class="wrap"><button class="btn" title="Download with SwiftDL">${LOGO}<span>Download video</span><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg><svg class="tick" width="11" height="11" viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="panel"></div></div>`;
+    <div class="wrap"><button class="btn" title="${cached.downloadWith}">${LOGO}<span>${cached.downloadVideo}</span><svg class="chev" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="#fff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg><svg class="tick" width="11" height="11" viewBox="0 0 12 12"><path d="M2.4 6.3l2.4 2.4 4.8-5.2" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="panel"></div></div>`;
     wrap = root.querySelector(".wrap");
     btn = root.querySelector(".btn");
     panel = root.querySelector(".panel");
@@ -106,7 +117,7 @@
   }
   // The button says what is happening itself; "Sent" gets a tick.
   function label(text, done = false) {
-    btn.querySelector("span").textContent = text || "Download video";
+    btn.querySelector("span").textContent = text || cached.downloadVideo;
     btn.classList.toggle("done", done);
   }
 
@@ -149,9 +160,9 @@
       // The pointer moved off during the countdown: it was only passing.
       if (leftAt > started && !open) return;
       const info = await askPage();
-      if (!info?.id || info.live || prepared.has(info.id) || !video) return;
+      if (!chrome.runtime?.id || !info?.id || info.live || prepared.has(info.id) || !video) return;
       prepared.add(info.id);
-      chrome.runtime.sendMessage({ type: "prepare", url: `https://www.youtube.com/watch?v=${info.id}` }).catch(() => {});
+      try { await chrome.runtime.sendMessage({ type: "prepare", url: `https://www.youtube.com/watch?v=${info.id}` }); } catch { /* prefetch is optional */ }
     }, 1000);
   }
 
@@ -182,18 +193,23 @@
 
   async function toggle() {
     if (open) { setOpen(false); return; }
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
     panel.classList.remove("q", "note");
     setOpen(true);
     if (/(^|\.)youtube\.com$/i.test(location.hostname) && (await youtubeMenu())) return;
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch { res = { items: [] }; }
+    try { res = await chrome.runtime.sendMessage({ type: "media" }); } catch (error) {
+      if (responseLost(error)) { note(`<span class="err">${contextLost(error) ? extensionUpdated : cached.responseLost}</span>`); setOpen(true); return; }
+      res = { items: [] };
+    }
     // Any site: if the player loaded a stream (HLS or DASH), list its
     // qualities now. The oldest one is the main playlist with every quality.
     const hls = pickStream(res?.items || []);
     if (hls?.qualities?.length) { qualityMenu(hls.url, title(), hls.qualities); return; }
     if (hls && (await streamMenu(hls.url))) return;
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return; }
     if (onVideoSite()) return grab(location.href, title());
-    note("Looking for downloadable files…");
+    note(t("lookingForFiles"));
     const items = [...(res?.items || [])];
     const src = video?.currentSrc;
     if (src && /^https?:/i.test(src) && !items.some((m) => m.url === src)) items.unshift({ url: src, kind: "file", mime: "video/mp4", size: 0 });
@@ -204,17 +220,17 @@
     const name = title();
     let html = "";
     if (files.length) {
-      html += `<div class="head">Video and audio on this page</div>`;
+      html += `<div class="head">${t("pageMedia")}</div>`;
       html += files.map((m) => {
         const ext = extOf(m.url, m.mime || "");
-        const kind = /^audio/.test(m.mime) || /mp3|m4a|aac|ogg|opus|flac|wav/.test(ext) ? "Audio" : "Video";
+        const kind = /^audio/.test(m.mime) || /mp3|m4a|aac|ogg|opus|flac|wav/.test(ext) ? t("audio") : t("video");
         return `<button class="item" data-url="${encodeURI(m.url).replace(/"/g, "%22")}" data-name="${name.replace(/"/g, "'")}.${ext}"><span class="tag">${ext.toUpperCase()}</span><span class="meta"><b>${kind}${m.size ? ` · ${bytes(m.size)}` : ""}</b><span>${new URL(m.url).hostname}</span></span></button>`;
       }).join("");
     }
     if (stream) {
-      html += `<div class="head">Stream</div><button class="item" data-url="${encodeURI(stream.url).replace(/"/g, "%22")}" data-name="${name.replace(/"/g, "'")}.mp4"><span class="tag stream">${stream.kind.toUpperCase()}</span><span class="meta"><b>This video</b><span>Choose the quality in SwiftDL</span></span></button>`;
+      html += `<div class="head">${t("stream")}</div><button class="item" data-url="${encodeURI(stream.url).replace(/"/g, "%22")}" data-name="${name.replace(/"/g, "'")}.mp4"><span class="tag stream">${stream.kind.toUpperCase()}</span><span class="meta"><b>${t("thisVideo")}</b><span>${t("chooseQuality")}</span></span></button>`;
     }
-    if (!files.length && !stream) html = `<div class="msg">No downloadable file found yet. Play the video for a moment, then try again.</div>`;
+    if (!files.length && !stream) html = `<div class="msg">${t("noFiles")}</div>`;
     panel.classList.remove("note");
     panel.innerHTML = html;
   }
@@ -224,9 +240,9 @@
   // already open until they're reloaded.
   function failure(error) {
     const text = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-    if (/context invalidated|receiving end does not exist/i.test(error) || !chrome.runtime?.id) return "SwiftDL's extension was updated. Reload this page and try again.";
-    if (/host not found|not allowed/i.test(error)) return "SwiftDL isn't set up in this browser yet. Open the SwiftDL app once, then try again.";
-    return `SwiftDL couldn't take this download: ${text(error) || "no answer from the app"}.`;
+    if (contextLost(error)) return extensionUpdated;
+    if (/host not found|not allowed/i.test(error)) return t("notSetUp");
+    return t("couldNotTakeDownload", text(error) || t("noAnswer"));
   }
 
   // ---------- YouTube: qualities straight from the page ----------
@@ -265,6 +281,7 @@
   }
   async function youtubeMenu() {
     const info = await askPage();
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
     if (!info?.id || info.live || !info.formats.length) return false;
     const qualities = ytQualities(info.formats);
     if (!qualities.length) return false;
@@ -278,8 +295,8 @@
   }
 
   function qualityMenu(url, name, qualities) {
-    const row = (q, i) => `<button class="qrow" data-q="${i}"><span>${q.label}</span><span class="sz">${q.size ? bytes(q.size) : ""}</span></button>`;
-    const audio = qualities.findIndex((q) => q.label === "Audio only");
+    const row = (q, i) => `<button class="qrow" data-q="${i}"><span>${q.label === "Audio only" ? cached.audioOnly : q.label === "Original" ? cached.original : q.label}</span><span class="sz">${q.size ? bytes(q.size) : ""}</span></button>`;
+    const audio = qualities.findIndex((q) => q.ext === "m4a" || q.ext === "webm");
     panel.classList.remove("note");
     panel.classList.add("q");
     panel.innerHTML = qualities.map((q, i) => (i === audio ? `<div class="qsep"></div>` : "") + row(q, i)).join("");
@@ -290,22 +307,56 @@
     }));
   }
   async function streamMenu(url) {
-    note("Reading qualities…");
+    note(cached.readingQualities);
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch { res = null; }
+    try { res = await chrome.runtime.sendMessage({ type: "streamQualities", url }); } catch (error) {
+      if (responseLost(error)) {
+        const lost = document.createElement("span");
+        lost.className = "err";
+        lost.textContent = contextLost(error) ? extensionUpdated : cached.responseLost;
+        note("");
+        panel.querySelector(".msg").append(lost);
+        setOpen(true);
+        // Chromium may clear runtime.id after closing the response channel.
+        // Stop once invalid, when this panel is replaced, or after one second.
+        const deadline = Date.now() + 1000;
+        const check = () => {
+          if (!lost.isConnected) return;
+          if (!chrome.runtime?.id) { lost.textContent = extensionUpdated; return; }
+          if (Date.now() < deadline) setTimeout(check, 20);
+        };
+        if (contextLost(error)) return true;
+        setTimeout(check, 0);
+        return true;
+      }
+      res = null;
+    }
+    if (!chrome.runtime?.id) { note(`<span class="err">${extensionUpdated}</span>`); setOpen(true); return true; }
     if (!res?.qualities?.length) return false;
     qualityMenu(url, title(), res.qualities);
     return true;
   }
 
   async function grab(url, filename, extra = {}) {
+    if (!chrome.runtime?.id) {
+      note(`<span class="err">${extensionUpdated}</span>`);
+      setOpen(true);
+      return;
+    }
     // Close the menu; the button itself reports progress.
     setOpen(false);
-    label("Sending…");
+    label(cached.sending);
     let res;
-    try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (e) { res = { ok: false, error: String(e?.message || e) }; }
+    try { res = await chrome.runtime.sendMessage({ type: "grab", url: decodeURI(url), filename, ...extra }); } catch (error) {
+      label();
+      const reason = responseLost(error) ? cached.grabResponseLost : failure(String(error?.message || error));
+      note(`<span class="err">${reason}</span>`);
+      setOpen(true);
+      setTimeout(() => { setOpen(false); scheduleHide(); }, 7000);
+      return;
+    }
     if (res?.ok) {
-      label("Sent", true);
+      label(cached.sent, true);
       setTimeout(() => { label(); scheduleHide(); }, 1800);
     } else {
       label();

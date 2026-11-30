@@ -43,10 +43,10 @@ async function apiCall(method, params = []) {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: [`token:${cfg.secret}`, ...params] }),
     });
   } catch {
-    return { ok: false, error: "SwiftDL isn't running, or its remote control is off (Settings > Remote control)" };
+    return { ok: false, error: chrome.i18n.getMessage("remoteUnavailable") };
   }
   const body = await res.json().catch(() => null);
-  if (body?.error) return { ok: false, error: body.error.message === "Unauthorized" ? "The secret doesn't match the one in SwiftDL" : body.error.message };
+  if (body?.error) return { ok: false, error: body.error.message === "Unauthorized" ? chrome.i18n.getMessage("secretMismatch") : body.error.message };
   return { ok: true, version: body?.result?.version };
 }
 
@@ -88,7 +88,7 @@ async function sendToApp({ url, referrer, filename, qualities, pick }) {
     await new Promise((r) => setTimeout(r, 800));
     reply = await chrome.runtime.sendNativeMessage(HOST, message);
   }
-  if (!reply?.ok) throw new Error(reply?.error || "SwiftDL did not accept the download");
+  if (!reply?.ok) throw new Error(reply?.error || chrome.i18n.getMessage("downloadNotAccepted"));
 }
 
 const ping = () =>
@@ -327,11 +327,20 @@ chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(key(t
 // ---------- right-click menu ----------
 
 function createMenus() {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "swiftdl-link", title: "Download with SwiftDL", contexts: ["link"] });
-    chrome.contextMenus.create({ id: "swiftdl-media", title: "Download with SwiftDL", contexts: ["video", "audio", "image"] });
-  });
+  // MV3 menus survive worker restarts. Update their text; recreate only when
+  // this is a genuinely new extension installation.
+  const title = chrome.i18n.getMessage("downloadWith");
+  const menus = [
+    { id: "swiftdl-link", contexts: ["link"] },
+    { id: "swiftdl-media", contexts: ["video", "audio", "image"] },
+  ];
+  for (const menu of menus) {
+    chrome.contextMenus.update(menu.id, { title }, () => {
+      if (chrome.runtime.lastError) chrome.contextMenus.create({ ...menu, title }, () => void chrome.runtime.lastError);
+    });
+  }
 }
+createMenus();
 chrome.runtime.onInstalled.addListener(() => { createMenus(); ping(); });
 chrome.runtime.onStartup.addListener(() => { createMenus(); ping(); });
 // Also check in whenever the extension loads (added, reloaded or turned back
