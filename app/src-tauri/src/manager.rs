@@ -374,9 +374,13 @@ impl DownloadManager {
         if let Err(e) = crate::browser::offer_extension(settings.offer_extension) {
             crate::log::line(&format!("could not update browser extension offer: {e:#}"));
         }
+        // Only a submitted setting reaches this path: Cancel leaves native text alone.
+        self.inner.lock().unwrap().settings = settings.clone();
+        if let Some(tray) = tauri::Manager::try_state::<crate::TrayLabels>(&self.app) {
+            tray.update(&settings.language);
+        }
         // Open windows (download windows) follow the theme at once.
         let _ = self.app.emit("settings", &settings);
-        self.inner.lock().unwrap().settings = settings;
         self.apply_autostart();
         self.save();
         self.schedule();
@@ -569,6 +573,7 @@ impl DownloadManager {
     }
 
     fn open_confirm_window(&self, inc: Incoming) {
+        let language = self.settings().language;
         let token = {
             let mut g = self.inner.lock().unwrap();
             let token = g.next_confirm;
@@ -576,7 +581,7 @@ impl DownloadManager {
             g.confirms.insert(token, inc);
             token
         };
-        if let Err(e) = crate::windows::open(&self.app, &format!("new-{token}"), &format!("confirm={token}"), "New download") {
+        if let Err(e) = crate::windows::open(&self.app, &format!("new-{token}"), &format!("confirm={token}"), crate::i18n::saved_text(&language, "download.new")) {
             crate::log::line(&format!("could not open the New download window: {e:#}"));
         }
     }
@@ -788,21 +793,23 @@ impl DownloadManager {
         }
         if let Some(name) = notify {
             use tauri_plugin_notification::NotificationExt;
-            let _ = self.app.notification().builder().title("Download complete").body(name).show();
+            let language = self.settings().language;
+            let _ = self.app.notification().builder().title(crate::i18n::saved_text(&language, "download.complete")).body(name).show();
         }
         if let Some(path) = unpack {
             let app = self.app.clone();
+            let language = self.settings().language;
             std::thread::spawn(move || {
                 use tauri_plugin_notification::NotificationExt;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match crate::extract::unpack(&path) {
                     Ok(dir) => {
                         crate::log::line(&format!("unpacked {name} into {}", dir.display()));
-                        let _ = app.notification().builder().title("Unpacked").body(format!("{name} is in {}", dir.display())).show();
+                        let _ = app.notification().builder().title(crate::i18n::saved_text(&language, "download.unpacked")).body(crate::i18n::unpacked_body(&language, &name, &dir.display().to_string())).show();
                     }
                     Err(e) => {
                         crate::log::line(&format!("couldn't unpack {name}: {e:#}"));
-                        let _ = app.notification().builder().title("Couldn't unpack").body(format!("{name}: {e}")).show();
+                        let _ = app.notification().builder().title(crate::i18n::saved_text(&language, "download.unpackFailed")).body(format!("{name}: {e}")).show();
                     }
                 }
             });
@@ -879,8 +886,9 @@ impl DownloadManager {
             self.app.exit(0);
             return;
         }
-        let body = if kind == "sleep" { "Going to sleep in a few seconds." } else { "Shutting down in 60 seconds. To cancel, run: shutdown /a" };
-        let _ = self.app.notification().builder().title("Downloads finished").body(body).show();
+        let language = self.settings().language;
+        let key = if kind == "sleep" { "power.sleep" } else { "power.shutdown" };
+        let _ = self.app.notification().builder().title(crate::i18n::saved_text(&language, "download.allFinished")).body(crate::i18n::saved_text(&language, key)).show();
         let kind = kind.to_string();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
@@ -1035,7 +1043,6 @@ impl DownloadManager {
         });
         self.schedule();
     }
-
 }
 
 /// How a download is fetched.
