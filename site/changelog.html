@@ -76,7 +76,7 @@
       const releases = await getReleases();
       if (!releases[0].tag_name) {
         document.getElementById("toc").innerHTML = "";
-        document.getElementById("releases").innerHTML = `<p class="text-muted">No public releases are available yet. Check the <a class="text-accent" href="${releases[0].html_url}">Releases page on GitHub</a>.</p>`;
+        document.getElementById("releases").innerHTML = `<p class="text-muted">Release information is unavailable. Check the <a class="text-accent" href="${releases[0].html_url}">Releases page on GitHub</a>.</p>`;
         return;
       }
       document.getElementById("toc").innerHTML = releases.map((r, i) =>
