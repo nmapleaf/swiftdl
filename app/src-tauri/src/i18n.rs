@@ -25,6 +25,7 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "download.unpackFailed") => "无法解压",
         (Language::SimplifiedChinese, "download.allFinished") => "所有下载已完成",
         (Language::SimplifiedChinese, "power.sleep") => "电脑将在几秒后进入睡眠。",
+        (Language::SimplifiedChinese, "power.shutdownSoon") => "电脑即将关机。",
         (Language::SimplifiedChinese, "power.shutdown") => {
             "电脑将在 60 秒后关机。要取消，请运行：shutdown /a"
         }
@@ -37,6 +38,7 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (_, "download.unpackFailed") => "Couldn't unpack",
         (_, "download.allFinished") => "Downloads finished",
         (_, "power.sleep") => "Going to sleep in a few seconds.",
+        (_, "power.shutdownSoon") => "Shutting down soon.",
         (_, "power.shutdown") => "Shutting down in 60 seconds. To cancel, run: shutdown /a",
         _ => unreachable!("unknown native message: {key}"),
     }
@@ -44,6 +46,16 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
 
 pub fn saved_text(saved: &str, key: &'static str) -> &'static str {
     text(language(saved), key)
+}
+
+pub fn power_text(saved: &str, kind: &str) -> &'static str {
+    if kind == "sleep" {
+        return saved_text(saved, "power.sleep");
+    }
+    #[cfg(windows)]
+    return saved_text(saved, "power.shutdown");
+    #[cfg(not(windows))]
+    return saved_text(saved, "power.shutdownSoon");
 }
 
 pub fn unpacked_body(saved: &str, name: &str, directory: &str) -> String {
@@ -55,7 +67,7 @@ pub fn unpacked_body(saved: &str, name: &str, directory: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, language, saved_text, unpacked_body};
+    use super::{Language, language, power_text, saved_text, unpacked_body};
 
     const KEYS: &[&str] = &[
         "tray.open",
@@ -68,6 +80,7 @@ mod tests {
         "download.allFinished",
         "power.sleep",
         "power.shutdown",
+        "power.shutdownSoon",
     ];
 
     #[test]
@@ -96,9 +109,14 @@ mod tests {
     }
 
     #[test]
-    fn power_shutdown_keeps_the_cancel_command() {
+    fn power_shutdown_matches_the_platform_command() {
         for saved in ["en", "zh-CN"] {
-            assert!(saved_text(saved, "power.shutdown").contains("shutdown /a"));
+            if cfg!(windows) {
+                assert!(power_text(saved, "shutdown").contains("shutdown /a"));
+            } else {
+                assert!(!power_text(saved, "shutdown").contains("shutdown /a"));
+                assert!(!power_text(saved, "shutdown").contains("60"));
+            }
         }
     }
 }

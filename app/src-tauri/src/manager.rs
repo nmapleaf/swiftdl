@@ -798,11 +798,13 @@ impl DownloadManager {
         }
         if let Some(path) = unpack {
             let app = self.app.clone();
-            let language = self.settings().language;
             std::thread::spawn(move || {
                 use tauri_plugin_notification::NotificationExt;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                match crate::extract::unpack(&path) {
+                let result = crate::extract::unpack(&path);
+                // Settings saved while extracting still decide this notification.
+                let language = tauri::Manager::state::<Arc<DownloadManager>>(&app).settings().language;
+                match result {
                     Ok(dir) => {
                         crate::log::line(&format!("unpacked {name} into {}", dir.display()));
                         let _ = app.notification().builder().title(crate::i18n::saved_text(&language, "download.unpacked")).body(crate::i18n::unpacked_body(&language, &name, &dir.display().to_string())).show();
@@ -887,8 +889,7 @@ impl DownloadManager {
             return;
         }
         let language = self.settings().language;
-        let key = if kind == "sleep" { "power.sleep" } else { "power.shutdown" };
-        let _ = self.app.notification().builder().title(crate::i18n::saved_text(&language, "download.allFinished")).body(crate::i18n::saved_text(&language, key)).show();
+        let _ = self.app.notification().builder().title(crate::i18n::saved_text(&language, "download.allFinished")).body(crate::i18n::power_text(&language, kind)).show();
         let kind = kind.to_string();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
