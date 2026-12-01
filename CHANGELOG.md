@@ -36,6 +36,10 @@ uses [Semantic Versioning](https://semver.org/).
   type into one category takes it out of the others.
 
 ### Fixed
+- **Updates now come from the nmapleaf/swiftdl repository.** Only release
+  assets belonging to that repository are offered or installed; other sources
+  remain refused. Project download links and release tooling use the same
+  repository.
 - **The update banner's buttons didn't respond when the download list was
   empty** (#20). The empty-list message covered them.
 - **Taskbar progress showed only on the main window** (#28). Each download's
