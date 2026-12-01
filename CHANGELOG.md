@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Added
 - **Connect an AI assistant** (Settings → Speed): SwiftDL is an MCP server,
   so Claude and other assistants can add downloads ("download this video as
@@ -34,6 +36,11 @@ uses [Semantic Versioning](https://semver.org/).
   category's folder (a name inside the download folder, a full path anywhere,
   or empty for the download folder itself) and its file types. Typing a file
   type into one category takes it out of the others.
+- **More complete English and Simplified Chinese interface support.** All main
+  window areas, download windows and secondary pages follow the saved language.
+  The tray menu and system notifications do too. The extension follows the
+  browser's language, and the Windows installer offers English and Simplified
+  Chinese.
 
 ### Fixed
 - **Updates now come from the nmapleaf/swiftdl repository.** Only release
@@ -420,7 +427,8 @@ uses [Semantic Versioning](https://semver.org/).
 - GitHub Actions for CI and tagged releases (Windows, macOS, Linux and the
   extension zip).
 
-[Unreleased]: https://github.com/nmapleaf/swiftdl/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/nmapleaf/swiftdl/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/nmapleaf/swiftdl/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/nmapleaf/swiftdl/compare/39ff744799d8aaa9a218595fb256101936c2f1c4...v0.5.2
 [0.4.2]: https://github.com/harshsinghsv/swiftdl/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/harshsinghsv/swiftdl/compare/v0.4.0...v0.4.1
