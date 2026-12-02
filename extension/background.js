@@ -111,17 +111,28 @@ function flashBadge(text, color, tabId) {
 
 // Hold Alt while clicking a link to let the browser download it instead.
 let bypassUntil = 0;
+// One entry per response left to Firefox: two windows may release the same URL
+// before either download reaches onCreated, so a single flag would lose one.
 const firefoxBrowserOnly = new Map();
 function rememberFirefoxDownload(url, until = Date.now() + 60000) {
-  firefoxBrowserOnly.set(url, until);
+  const pending = firefoxBrowserOnly.get(url) || [];
+  pending.push(until);
+  firefoxBrowserOnly.set(url, pending);
 }
 function firefoxBrowserDecision(item) {
-  for (const [url, until] of firefoxBrowserOnly) {
-    if (until <= Date.now()) firefoxBrowserOnly.delete(url);
+  for (const [url, pending] of firefoxBrowserOnly) {
+    const active = pending.filter((until) => until > Date.now());
+    if (active.length) firefoxBrowserOnly.set(url, active);
+    else firefoxBrowserOnly.delete(url);
   }
   const urls = [item.url, item.finalUrl].filter(Boolean);
   const released = urls.some((url) => firefoxBrowserOnly.has(url));
-  if (released) urls.forEach((url) => firefoxBrowserOnly.delete(url));
+  if (released) urls.forEach((url) => {
+    const pending = firefoxBrowserOnly.get(url);
+    if (!pending) return;
+    pending.shift();
+    if (!pending.length) firefoxBrowserOnly.delete(url);
+  });
   return released;
 }
 

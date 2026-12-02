@@ -173,6 +173,24 @@ test("Firefox remembers Alt bypass when the browser download is created", async 
   assert.equal(calls.some(([kind]) => kind === "cancel"), true);
 });
 
+test("Firefox keeps one browser-only decision per parallel same-URL download", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  const request = {
+    requestId: "alt", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
+    responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+  };
+  for (const requestId of ["alt-1", "alt-2"]) {
+    listeners.message[0]({ type: "bypass" }, { tab: {} }, () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal((await listeners.headersReceived[0]({ ...request, requestId })).cancel, undefined);
+  }
+  await listeners.created[0]({ ...download, id: 1 });
+  await listeners.created[0]({ ...download, id: 2 });
+  assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+  await listeners.created[0]({ ...download, id: 3 });
+  assert.deepEqual(calls.slice(0, 2), [["cancel", 3], ["erase", 3]]);
+});
+
 test("Firefox only-onCreated downloads do not leave an Alt bypass for the next one", async () => {
   const { calls, listeners } = extensionContext({ chromium: false });
   let bypassAccepted = false;
