@@ -149,7 +149,7 @@ test("Firefox keeps a disabled parent or origin site's decision through onCreate
       documentUrl: "https://parent.example/", originUrl: "https://example.com/",
       responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
     };
-    if (disabled === "parent.example") delete request.originUrl;
+    if (disabled === "parent.example") assert.notEqual(request.documentUrl, request.originUrl);
     assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
     await listeners.created[0]({ ...download, referrer: "https://other.example/" });
     assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
@@ -171,6 +171,18 @@ test("Firefox remembers Alt bypass when the browser download is created", async 
   assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
   await listeners.created[0]({ ...download, id: 2 });
   assert.equal(calls.some(([kind]) => kind === "cancel"), true);
+});
+
+test("Firefox only-onCreated downloads do not leave an Alt bypass for the next one", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  let bypassAccepted = false;
+  listeners.message[0]({ type: "bypass" }, { tab: {} }, ({ ok }) => { bypassAccepted = ok; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(bypassAccepted, true);
+  await listeners.created[0](download);
+  assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+  await listeners.created[0]({ ...download, id: 2 });
+  assert.deepEqual(calls.slice(0, 2), [["cancel", 2], ["erase", 2]]);
 });
 
 test("Firefox expires a browser-only decision when no download is created", async () => {

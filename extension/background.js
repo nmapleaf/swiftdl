@@ -148,12 +148,14 @@ async function shouldTake(item) {
   if (!/^https?:/i.test(url)) return false;
   if (Date.now() < bypassUntil) {
     bypassUntil = 0;
-    if (!decidesFirst) rememberFirefoxDownload(url);
     await log(`#${item.id} Alt held: left to the browser`);
     return false;
   }
   if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
-  if (await siteDisabled(item.originUrl || item.site || item.referrer || url)) return false;
+  for (const page of [item.originUrl, item.site, item.referrer]) {
+    if (page && await siteDisabled(page)) return false;
+  }
+  if (!item.originUrl && !item.site && !item.referrer && await siteDisabled(url)) return false;
   if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return false;
   return true;
 }
