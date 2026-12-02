@@ -111,7 +111,19 @@ function flashBadge(text, color, tabId) {
 
 // Hold Alt while clicking a link to let the browser download it instead.
 let bypassUntil = 0;
-const altBypass = new Set();
+const firefoxBrowserOnly = new Map();
+function rememberFirefoxDownload(url, until = Date.now() + 60000) {
+  firefoxBrowserOnly.set(url, until);
+}
+function firefoxBrowserDecision(item) {
+  for (const [url, until] of firefoxBrowserOnly) {
+    if (until <= Date.now()) firefoxBrowserOnly.delete(url);
+  }
+  const urls = [item.url, item.finalUrl].filter(Boolean);
+  const released = urls.some((url) => firefoxBrowserOnly.has(url));
+  if (released) urls.forEach((url) => firefoxBrowserOnly.delete(url));
+  return released;
+}
 
 async function siteDisabled(url) {
   const { disabledSites } = await getSettings();
@@ -127,7 +139,7 @@ chrome.tabs.onCreated.addListener((t) => markBrowser(t.pendingUrl || t.url));
 chrome.tabs.onUpdated.addListener((_id, info) => markBrowser(info.url));
 
 // Whether SwiftDL should take this browser download.
-async function shouldTake(item, { rememberAlt = false } = {}) {
+async function shouldTake(item) {
   const settings = await getSettings();
   const url = item.finalUrl || item.url;
   await log(`created #${item.id} state=${item.state} ${url}`);
@@ -136,12 +148,12 @@ async function shouldTake(item, { rememberAlt = false } = {}) {
   if (!/^https?:/i.test(url)) return false;
   if (Date.now() < bypassUntil) {
     bypassUntil = 0;
-    if (rememberAlt) altBypass.add(url);
+    if (!decidesFirst) rememberFirefoxDownload(url);
     await log(`#${item.id} Alt held: left to the browser`);
     return false;
   }
   if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
-  if (await siteDisabled(item.site || item.referrer || url)) return false;
+  if (await siteDisabled(item.originUrl || item.site || item.referrer || url)) return false;
   if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return false;
   return true;
 }
@@ -165,8 +177,19 @@ if (decidesFirst) {
 // Firefox has no such step, and it shows its "What should Firefox do with
 // this file?" or save box before the download exists. So there the response
 // itself is stopped as it arrives, when it's a file to save rather than a page.
+const requestReferrers = new Map();
 if (!decidesFirst) {
+  const pageRequests = { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] };
+  const clearReferrer = (r) => requestReferrers.delete(r.requestId);
   try {
+    chrome.webRequest.onSendHeaders.addListener((r) => {
+      // onSendHeaders reports what the browser actually sent. Redirects reuse
+      // the requestId, so replace the previous hop instead of reusing its value.
+      requestReferrers.set(r.requestId,
+        r.requestHeaders?.find((h) => h.name.toLowerCase() === "referer")?.value || "");
+    }, pageRequests, ["requestHeaders"]);
+    chrome.webRequest.onCompleted.addListener(clearReferrer, pageRequests);
+    chrome.webRequest.onErrorOccurred.addListener(clearReferrer, pageRequests);
     chrome.webRequest.onHeadersReceived.addListener(
       fileResponse,
       { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
@@ -179,6 +202,8 @@ if (!decidesFirst) {
 const SHOWN = /^application\/(pdf|(.+\+)?json|(.+\+)?xml|(x-)?javascript|ecmascript|wasm|ogg)$/;
 
 async function fileResponse(r) {
+  const referrer = requestReferrers.get(r.requestId) || "";
+  requestReferrers.delete(r.requestId);
   if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299) return {};
   const header = (name) => r.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value || "";
   const disposition = header("content-disposition");
@@ -190,11 +215,15 @@ async function fileResponse(r) {
     // The page URL selects the site's disabled setting, but is not proof that
     // the browser sent a Referer. Forward only the actual request header.
     site: r.documentUrl || r.originUrl || "",
-    referrer: header("referer"),
+    referrer,
+    originUrl: r.originUrl || "",
     filename: dispositionName(disposition),
     totalBytes: Number(header("content-length")) || 0,
   };
-  if (!(await shouldTake(item, { rememberAlt: true }))) return {};
+  if (!(await shouldTake(item))) {
+    rememberFirefoxDownload(item.url);
+    return {};
+  }
   handOver(item);
   return { cancel: true };
 }
@@ -208,7 +237,7 @@ function dispositionName(value) {
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
-  if (decidesFirst || [item.url, item.finalUrl].some((url) => url && altBypass.has(url))) return;
+  if (decidesFirst || firefoxBrowserDecision(item)) return;
   if (!(await shouldTake(item))) return;
   if (await takeOver(item)) await handOver(item);
 });

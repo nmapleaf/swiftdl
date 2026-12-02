@@ -34,8 +34,11 @@ function extensionContext({ chromium = true, messages = {}, settings = {}, cance
       async download({ url }) { calls.push(["download", url]); },
     },
     webRequest: {
+      onSendHeaders: event("sendHeaders"),
       onHeadersReceived: event("headersReceived"),
       onResponseStarted: event("responseStarted"),
+      onCompleted: event("requestCompleted"),
+      onErrorOccurred: event("requestError"),
     },
     cookies: { async getAll() { return []; } },
     runtime: {
@@ -111,26 +114,46 @@ test("Firefox listens for downloadable page responses and preserves filename*", 
   assert.equal(native[1].referrer, "");
 });
 
-test("Firefox forwards only an actual Referer header, not a parent page URL", async () => {
-  const { calls, listeners } = extensionContext({ chromium: false, settings: { disabledSites: ["parent.example"] } });
+test("Firefox forwards only the current request's Referer, not parent URLs or response headers", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
   const request = {
     requestId: "referrer", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
     documentUrl: "https://parent.example/private?token=1", originUrl: "https://example.com/",
     responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
   };
-  const result = await listeners.headersReceived[0](request);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(result.cancel, undefined);
-  assert.equal(calls.some(([kind]) => kind === "native"), false);
-  await listeners.headersReceived[0]({ ...request, documentUrl: "https://example.com/" });
+  await listeners.headersReceived[0]({ ...request, responseHeaders: [...request.responseHeaders, { name: "Referer", value: "https://attacker.example/" }] });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.find(([kind, message]) => kind === "native" && message.type === "download")[1].referrer, "");
-  await listeners.headersReceived[0]({
-    ...request, requestId: "actual-referrer", documentUrl: "https://example.com/",
-    responseHeaders: [...request.responseHeaders, { name: "Referer", value: "https://example.com/source" }],
-  });
+
+  listeners.sendHeaders[0]({ requestId: "actual-referrer", requestHeaders: [{ name: "Referer", value: "https://example.com/source" }] });
+  await listeners.headersReceived[0]({ ...request, requestId: "actual-referrer", documentUrl: "https://example.com/" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download")[1][1].referrer, "https://example.com/source");
+
+  listeners.sendHeaders[0]({ requestId: "redirected", requestHeaders: [{ name: "Referer", value: "https://old.example/" }] });
+  listeners.sendHeaders[0]({ requestId: "redirected", requestHeaders: [{ name: "Referer", value: "https://new.example/" }] });
+  await listeners.headersReceived[0]({ ...request, requestId: "redirected", url: "https://cdn.example.net/file.zip", documentUrl: "https://example.com/" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download")[2][1].referrer, "https://new.example/");
+  listeners.requestCompleted[0]({ requestId: "redirected" });
+  await listeners.headersReceived[0]({ ...request, requestId: "redirected", documentUrl: "https://example.com/" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download")[3][1].referrer, "");
+});
+
+test("Firefox keeps a disabled parent or origin site's decision through onCreated", async () => {
+  for (const disabled of ["example.com", "parent.example"]) {
+    const { calls, listeners } = extensionContext({ chromium: false, settings: { disabledSites: [disabled] } });
+    const request = {
+      requestId: "disabled", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
+      documentUrl: "https://parent.example/", originUrl: "https://example.com/",
+      responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+    };
+    if (disabled === "parent.example") delete request.originUrl;
+    assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
+    await listeners.created[0]({ ...download, referrer: "https://other.example/" });
+    assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+  }
 });
 
 test("Firefox remembers Alt bypass when the browser download is created", async () => {
@@ -146,6 +169,15 @@ test("Firefox remembers Alt bypass when the browser download is created", async 
   assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
   await listeners.created[0]({ ...download, finalUrl: "https://cdn.example.net/file.zip" });
   assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+  await listeners.created[0]({ ...download, id: 2 });
+  assert.equal(calls.some(([kind]) => kind === "cancel"), true);
+});
+
+test("Firefox expires a browser-only decision when no download is created", async () => {
+  const { calls, context, listeners } = extensionContext({ chromium: false });
+  vm.runInContext("rememberFirefoxDownload('https://example.com/file.zip', Date.now() - 1)", context);
+  await listeners.created[0](download);
+  assert.equal(calls.some(([kind]) => kind === "cancel"), true);
 });
 
 test("Firefox does not cancel HTML or shown application types", async () => {
