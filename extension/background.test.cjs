@@ -153,6 +153,38 @@ test("Firefox honors the app's explicit browser-download marker before tab event
   assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
 });
 
+test("Firefox keeps the app's browser choice across redirects", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  const request = {
+    requestId: "app-redirect", method: "GET", statusCode: 302,
+    url: "https://example.com/export#swiftdl-browser", responseHeaders: [],
+  };
+  assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
+  const result = await listeners.headersReceived[0]({
+    ...request, statusCode: 200, url: "https://cdn.example.net/report.zip#download",
+    responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+  });
+  assert.equal(result.cancel, undefined);
+  await listeners.created[0]({ ...download, url: "https://cdn.example.net/report.zip#download" });
+  assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+});
+
+test("Firefox leaves empty 204 and 205 responses alone but takes a zero-byte file", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  for (const statusCode of [204, 205, 200]) {
+    const result = await listeners.headersReceived[0]({
+      requestId: `empty-${statusCode}`, method: "GET", statusCode, url: "https://example.com/file.zip",
+      responseHeaders: [
+        { name: "Content-Type", value: "application/octet-stream" },
+        { name: "Content-Length", value: "0" },
+      ],
+    });
+    assert.equal(result.cancel, statusCode === 200 ? true : undefined);
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download").length, 1);
+});
+
 test("Firefox keeps a disabled parent or origin site's decision through onCreated", async () => {
   for (const disabled of ["example.com", "parent.example"]) {
     const { calls, listeners } = extensionContext({ chromium: false, settings: { disabledSites: [disabled] } });

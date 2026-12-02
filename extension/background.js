@@ -159,7 +159,7 @@ async function shouldTake(item) {
   if (!/^https?:/i.test(url)) return false;
   // Firefox's response can arrive before its tab event. The app's own marker
   // is authoritative in either order; never turn it into a SwiftDL download.
-  if ([item.url, item.finalUrl, url].some((u) => u?.includes("#swiftdl-browser"))) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
+  if (item.browserOnly || [item.url, item.finalUrl, url].some((u) => u?.includes("#swiftdl-browser"))) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
   if (Date.now() < bypassUntil) {
     bypassUntil = 0;
     await log(`#${item.id} Alt held: left to the browser`);
@@ -194,9 +194,13 @@ if (decidesFirst) {
 // this file?" or save box before the download exists. So there the response
 // itself is stopped as it arrives, when it's a file to save rather than a page.
 const requestReferrers = new Map();
+const browserDownloads = new Set();
 if (!decidesFirst) {
   const pageRequests = { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] };
-  const clearReferrer = (r) => requestReferrers.delete(r.requestId);
+  const clearRequest = (r) => {
+    requestReferrers.delete(r.requestId);
+    browserDownloads.delete(r.requestId);
+  };
   try {
     chrome.webRequest.onSendHeaders.addListener((r) => {
       // onSendHeaders reports what the browser actually sent. Redirects reuse
@@ -204,8 +208,8 @@ if (!decidesFirst) {
       requestReferrers.set(r.requestId,
         r.requestHeaders?.find((h) => h.name.toLowerCase() === "referer")?.value || "");
     }, pageRequests, ["requestHeaders"]);
-    chrome.webRequest.onCompleted.addListener(clearReferrer, pageRequests);
-    chrome.webRequest.onErrorOccurred.addListener(clearReferrer, pageRequests);
+    chrome.webRequest.onCompleted.addListener(clearRequest, pageRequests);
+    chrome.webRequest.onErrorOccurred.addListener(clearRequest, pageRequests);
     chrome.webRequest.onHeadersReceived.addListener(
       fileResponse,
       { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
@@ -220,7 +224,10 @@ const SHOWN = /^application\/(pdf|(.+\+)?json|(.+\+)?xml|(x-)?javascript|ecmascr
 async function fileResponse(r) {
   const referrer = requestReferrers.get(r.requestId) || "";
   requestReferrers.delete(r.requestId);
-  if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299) return {};
+  // A redirect may drop the original URL fragment. Keep the app's choice on
+  // the request chain, not just on the URL of its final response.
+  if (r.url.includes("#swiftdl-browser")) browserDownloads.add(r.requestId);
+  if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299 || r.statusCode === 204 || r.statusCode === 205) return {};
   const header = (name) => r.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value || "";
   const disposition = header("content-disposition");
   const type = header("content-type").split(";")[0].trim().toLowerCase();
@@ -233,6 +240,7 @@ async function fileResponse(r) {
     site: r.documentUrl || r.originUrl || "",
     referrer,
     originUrl: r.originUrl || "",
+    browserOnly: browserDownloads.has(r.requestId),
     filename: dispositionName(disposition),
     totalBytes: Number(header("content-length")) || 0,
   };
