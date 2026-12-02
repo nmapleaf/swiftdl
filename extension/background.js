@@ -111,6 +111,30 @@ function flashBadge(text, color, tabId) {
 
 // Hold Alt while clicking a link to let the browser download it instead.
 let bypassUntil = 0;
+// One entry per response left to Firefox: two windows may release the same URL
+// before either download reaches onCreated, so a single flag would lose one.
+const firefoxBrowserOnly = new Map();
+function rememberFirefoxDownload(url, until = Date.now() + 60000) {
+  const pending = firefoxBrowserOnly.get(url) || [];
+  pending.push(until);
+  firefoxBrowserOnly.set(url, pending);
+}
+function firefoxBrowserDecision(item) {
+  for (const [url, pending] of firefoxBrowserOnly) {
+    const active = pending.filter((until) => until > Date.now());
+    if (active.length) firefoxBrowserOnly.set(url, active);
+    else firefoxBrowserOnly.delete(url);
+  }
+  const urls = [item.url, item.finalUrl].filter(Boolean);
+  const released = urls.some((url) => firefoxBrowserOnly.has(url));
+  if (released) urls.forEach((url) => {
+    const pending = firefoxBrowserOnly.get(url);
+    if (!pending) return;
+    pending.shift();
+    if (!pending.length) firefoxBrowserOnly.delete(url);
+  });
+  return released;
+}
 
 async function siteDisabled(url) {
   const { disabledSites } = await getSettings();
@@ -125,24 +149,137 @@ const markBrowser = (u) => { if (typeof u === "string" && u.includes("#swiftdl-b
 chrome.tabs.onCreated.addListener((t) => markBrowser(t.pendingUrl || t.url));
 chrome.tabs.onUpdated.addListener((_id, info) => markBrowser(info.url));
 
-chrome.downloads.onCreated.addListener(async (item) => {
+// Whether SwiftDL should take this browser download.
+async function shouldTake(item) {
   const settings = await getSettings();
   const url = item.finalUrl || item.url;
   await log(`created #${item.id} state=${item.state} ${url}`);
-  if (!settings.enabled || item.state !== "in_progress") return;
+  if (!settings.enabled || item.state !== "in_progress") return false;
   // blob:, data: and file: URLs only exist inside the browser.
-  if (!/^https?:/i.test(url)) return;
-  if (Date.now() < bypassUntil) { bypassUntil = 0; await log(`#${item.id} Alt held: left to the browser`); return; }
-  if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return; }
-  if (await siteDisabled(item.referrer || url)) return;
-  if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return;
+  if (!/^https?:/i.test(url)) return false;
+  // Firefox's response can arrive before its tab event. The app's own marker
+  // is authoritative in either order; never turn it into a SwiftDL download.
+  if (item.browserOnly || [item.url, item.finalUrl, url].some((u) => u?.includes("#swiftdl-browser"))) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
+  if (Date.now() < bypassUntil) {
+    bypassUntil = 0;
+    await log(`#${item.id} Alt held: left to the browser`);
+    return false;
+  }
+  if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
+  for (const page of [item.originUrl, item.site, item.referrer]) {
+    if (page && await siteDisabled(page)) return false;
+  }
+  if (!item.originUrl && !item.site && !item.referrer && await siteDisabled(url)) return false;
+  if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return false;
+  return true;
+}
 
-  // Drop the browser's own download at once: while it lingers, the browser
-  // shows its save box or download bubble next to SwiftDL's window. If the app
-  // can't be reached, the browser is asked to download the file again.
-  const { referrer, filename } = item;
-  await chrome.downloads.cancel(item.id).catch(() => {});
+// Chromium browsers ask extensions for the file name before they show their
+// "Save as" box (with "Ask where to save each file" on) and wait for the
+// answer, so a download taken here never shows that box. Firefox has no such
+// step: there the download is taken as soon as it's created.
+const decidesFirst = !!chrome.downloads.onDeterminingFilename;
+if (decidesFirst) {
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    (async () => {
+      let take = false;
+      try { take = await shouldTake(item); } catch {}
+      if (take && (await takeOver(item))) await handOver(item);
+    })().catch(() => {}).finally(suggest);
+    return true; // answers later
+  });
+}
+
+// Firefox has no such step, and it shows its "What should Firefox do with
+// this file?" or save box before the download exists. So there the response
+// itself is stopped as it arrives, when it's a file to save rather than a page.
+const requestReferrers = new Map();
+const browserDownloads = new Set();
+if (!decidesFirst) {
+  const pageRequests = { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] };
+  const clearRequest = (r) => {
+    requestReferrers.delete(r.requestId);
+    browserDownloads.delete(r.requestId);
+  };
+  try {
+    chrome.webRequest.onSendHeaders.addListener((r) => {
+      // onSendHeaders reports what the browser actually sent. Redirects reuse
+      // the requestId, so replace the previous hop instead of reusing its value.
+      requestReferrers.set(r.requestId,
+        r.requestHeaders?.find((h) => h.name.toLowerCase() === "referer")?.value || "");
+    }, pageRequests, ["requestHeaders"]);
+    chrome.webRequest.onCompleted.addListener(clearRequest, pageRequests);
+    chrome.webRequest.onErrorOccurred.addListener(clearRequest, pageRequests);
+    chrome.webRequest.onHeadersReceived.addListener(
+      fileResponse,
+      { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
+      ["blocking", "responseHeaders"],
+    );
+  } catch {} // no "webRequestBlocking" permission: onCreated below still works
+}
+
+// Types Firefox shows itself; any other application/* type is saved.
+const SHOWN = /^application\/(pdf|(.+\+)?json|(.+\+)?xml|(x-)?javascript|ecmascript|wasm|ogg)$/;
+
+async function fileResponse(r) {
+  const referrer = requestReferrers.get(r.requestId) || "";
+  requestReferrers.delete(r.requestId);
+  // A redirect may drop the original URL fragment. Keep the app's choice on
+  // the request chain, not just on the URL of its final response.
+  if (r.url.includes("#swiftdl-browser")) browserDownloads.add(r.requestId);
+  if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299 || r.statusCode === 204 || r.statusCode === 205) return {};
+  const header = (name) => r.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value || "";
+  const disposition = header("content-disposition");
+  const type = header("content-type").split(";")[0].trim().toLowerCase();
+  const saved = /^\s*attachment/i.test(disposition) || (type.startsWith("application/") && !SHOWN.test(type));
+  if (!saved) return {};
+  const item = {
+    id: `r${r.requestId}`, url: r.url, state: "in_progress",
+    // The page URL selects the site's disabled setting, but is not proof that
+    // the browser sent a Referer. Forward only the actual request header.
+    site: r.documentUrl || r.originUrl || "",
+    referrer,
+    originUrl: r.originUrl || "",
+    browserOnly: browserDownloads.has(r.requestId),
+    filename: dispositionName(disposition),
+    totalBytes: Number(header("content-length")) || 0,
+  };
+  if (!(await shouldTake(item))) {
+    rememberFirefoxDownload(item.url);
+    return {};
+  }
+  handOver(item);
+  return { cancel: true };
+}
+
+// The file name in a Content-Disposition header, if it gives one.
+function dispositionName(value) {
+  const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(value);
+  if (star) { try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, "")); } catch {} }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(value);
+  return plain ? (plain[2] ?? plain[1]).trim() : "";
+}
+
+chrome.downloads.onCreated.addListener(async (item) => {
+  if (decidesFirst || firefoxBrowserDecision(item)) return;
+  if (!(await shouldTake(item))) return;
+  if (await takeOver(item)) await handOver(item);
+});
+
+async function takeOver(item) {
+  // If cancellation fails the browser still owns the download; leave it alone
+  // rather than starting a second copy in SwiftDL.
+  try { await chrome.downloads.cancel(item.id); }
+  catch (err) { await log(`#${item.id} left to the browser: ${err?.message || err}`); return false; }
   await chrome.downloads.erase({ id: item.id }).catch(() => {});
+  return true;
+}
+
+// Gives the download to SwiftDL. If the app can't be reached, the browser is
+// asked to download the file again (and keeps it this time).
+async function handOver(item) {
+  const url = item.finalUrl || item.url;
+  const { referrer, filename } = item;
   try {
     await sendToApp({ url, referrer, filename });
     await log(`#${item.id} handed to SwiftDL`);
@@ -153,7 +290,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     await chrome.downloads.download({ url }).catch(() => {});
     flashBadge("!", "#dc4b4b");
   }
-});
+}
 
 // ---------- media detection ----------
 // Per tab, the video/audio files and streams the page has loaded. Kept in

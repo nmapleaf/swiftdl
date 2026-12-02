@@ -6,6 +6,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **The browser no longer shows its own save box next to SwiftDL's.** Chromium
+  takes downloads before its Save As dialog; Firefox takes a file when its
+  response arrives, before its download prompt. Both fixes come from upstream.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
