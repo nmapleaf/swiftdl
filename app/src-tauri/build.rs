@@ -20,6 +20,12 @@ fn main() {
     let m = manifest.as_object_mut().unwrap();
     m.remove("key");
     m.insert("background".into(), serde_json::json!({ "scripts": ["background.js"] }));
+    // Firefox shows its save box before a download exists, so the add-on
+    // stops a file's response as it arrives instead (Chrome has no blocking
+    // webRequest in Manifest V3, and doesn't need it).
+    if let Some(p) = m.get_mut("permissions").and_then(|p| p.as_array_mut()) {
+        p.push("webRequestBlocking".into());
+    }
     m.insert(
         "browser_specific_settings".into(),
         // Mozilla requires new add-ons to declare the data they collect. The

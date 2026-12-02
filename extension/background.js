@@ -125,24 +125,98 @@ const markBrowser = (u) => { if (typeof u === "string" && u.includes("#swiftdl-b
 chrome.tabs.onCreated.addListener((t) => markBrowser(t.pendingUrl || t.url));
 chrome.tabs.onUpdated.addListener((_id, info) => markBrowser(info.url));
 
-chrome.downloads.onCreated.addListener(async (item) => {
+// Whether SwiftDL should take this browser download.
+async function shouldTake(item) {
   const settings = await getSettings();
   const url = item.finalUrl || item.url;
   await log(`created #${item.id} state=${item.state} ${url}`);
-  if (!settings.enabled || item.state !== "in_progress") return;
+  if (!settings.enabled || item.state !== "in_progress") return false;
   // blob:, data: and file: URLs only exist inside the browser.
-  if (!/^https?:/i.test(url)) return;
-  if (Date.now() < bypassUntil) { bypassUntil = 0; await log(`#${item.id} Alt held: left to the browser`); return; }
-  if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return; }
-  if (await siteDisabled(item.referrer || url)) return;
-  if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return;
+  if (!/^https?:/i.test(url)) return false;
+  if (Date.now() < bypassUntil) { bypassUntil = 0; await log(`#${item.id} Alt held: left to the browser`); return false; }
+  if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
+  if (await siteDisabled(item.referrer || url)) return false;
+  if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return false;
+  return true;
+}
 
+// Chromium browsers ask extensions for the file name before they show their
+// "Save as" box (with "Ask where to save each file" on) and wait for the
+// answer, so a download taken here never shows that box. Firefox has no such
+// step: there the download is taken as soon as it's created.
+const decidesFirst = !!chrome.downloads.onDeterminingFilename;
+if (decidesFirst) {
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    (async () => {
+      let take = false;
+      try { take = await shouldTake(item); } catch {}
+      if (!take) return suggest();
+      await takeOver(item);
+    })();
+    return true; // answers later
+  });
+}
+
+// Firefox has no such step, and it shows its "What should Firefox do with
+// this file?" or save box before the download exists. So there the response
+// itself is stopped as it arrives, when it's a file to save rather than a page.
+if (!decidesFirst) {
+  try {
+    chrome.webRequest.onHeadersReceived.addListener(
+      fileResponse,
+      { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
+      ["blocking", "responseHeaders"],
+    );
+  } catch {} // no "webRequestBlocking" permission: onCreated below still works
+}
+
+// Types Firefox shows itself; any other application/* type is saved.
+const SHOWN = /^application\/(pdf|json|(.+\+)?xml|(x-)?javascript|ecmascript|wasm|ogg)$/;
+
+async function fileResponse(r) {
+  if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299) return {};
+  const header = (name) => r.responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value || "";
+  const disposition = header("content-disposition");
+  const type = header("content-type").split(";")[0].trim().toLowerCase();
+  const saved = /^\s*attachment/i.test(disposition) || (type.startsWith("application/") && !SHOWN.test(type));
+  if (!saved) return {};
+  const item = {
+    id: `r${r.requestId}`, url: r.url, state: "in_progress",
+    referrer: r.documentUrl || r.originUrl || "",
+    filename: dispositionName(disposition),
+    totalBytes: Number(header("content-length")) || 0,
+  };
+  if (!(await shouldTake(item))) return {};
+  handOver(item);
+  return { cancel: true };
+}
+
+// The file name in a Content-Disposition header, if it gives one.
+function dispositionName(value) {
+  const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(value);
+  if (star) { try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, "")); } catch {} }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(value);
+  return plain ? (plain[2] ?? plain[1]).trim() : "";
+}
+
+chrome.downloads.onCreated.addListener(async (item) => {
+  if (decidesFirst || !(await shouldTake(item))) return;
+  await takeOver(item);
+});
+
+async function takeOver(item) {
   // Drop the browser's own download at once: while it lingers, the browser
-  // shows its save box or download bubble next to SwiftDL's window. If the app
-  // can't be reached, the browser is asked to download the file again.
-  const { referrer, filename } = item;
+  // shows its save box or download bubble next to SwiftDL's window.
   await chrome.downloads.cancel(item.id).catch(() => {});
   await chrome.downloads.erase({ id: item.id }).catch(() => {});
+  await handOver(item);
+}
+
+// Gives the download to SwiftDL. If the app can't be reached, the browser is
+// asked to download the file again (and keeps it this time).
+async function handOver(item) {
+  const url = item.finalUrl || item.url;
+  const { referrer, filename } = item;
   try {
     await sendToApp({ url, referrer, filename });
     await log(`#${item.id} handed to SwiftDL`);
@@ -153,7 +227,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
     await chrome.downloads.download({ url }).catch(() => {});
     flashBadge("!", "#dc4b4b");
   }
-});
+}
 
 // ---------- media detection ----------
 // Per tab, the video/audio files and streams the page has loaded. Kept in
