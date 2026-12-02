@@ -6,10 +6,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-02
+
 ### Fixed
-- **The browser no longer shows its own save box next to SwiftDL's.** Chromium
-  takes downloads before its Save As dialog; Firefox takes a file when its
-  response arrives, before its download prompt. Both fixes come from upstream.
+- **Chromium takes downloads before its Save As dialog**, instead of showing
+  the browser's save box alongside SwiftDL's download.
+- **Firefox takes a file when its response arrives**, before its download
+  prompt. Its extension now has the `webRequestBlocking` permission needed
+  for this response-stage interception.
 
 ## [0.6.0] - 2026-12-01
 
