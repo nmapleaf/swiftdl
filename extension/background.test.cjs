@@ -141,6 +141,18 @@ test("Firefox forwards only the current request's Referer, not parent URLs or re
   assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download")[3][1].referrer, "");
 });
 
+test("Firefox honors the app's explicit browser-download marker before tab events", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  const request = {
+    requestId: "app-browser", method: "GET", statusCode: 200,
+    url: "https://example.com/file.zip#swiftdl-browser",
+    responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+  };
+  assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
+});
+
 test("Firefox keeps a disabled parent or origin site's decision through onCreated", async () => {
   for (const disabled of ["example.com", "parent.example"]) {
     const { calls, listeners } = extensionContext({ chromium: false, settings: { disabledSites: [disabled] } });

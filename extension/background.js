@@ -157,6 +157,9 @@ async function shouldTake(item) {
   if (!settings.enabled || item.state !== "in_progress") return false;
   // blob:, data: and file: URLs only exist inside the browser.
   if (!/^https?:/i.test(url)) return false;
+  // Firefox's response can arrive before its tab event. The app's own marker
+  // is authoritative in either order; never turn it into a SwiftDL download.
+  if ([item.url, item.finalUrl, url].some((u) => u?.includes("#swiftdl-browser"))) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
   if (Date.now() < bypassUntil) {
     bypassUntil = 0;
     await log(`#${item.id} Alt held: left to the browser`);
