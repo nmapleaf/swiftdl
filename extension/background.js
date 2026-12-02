@@ -111,6 +111,7 @@ function flashBadge(text, color, tabId) {
 
 // Hold Alt while clicking a link to let the browser download it instead.
 let bypassUntil = 0;
+const altBypass = new Set();
 
 async function siteDisabled(url) {
   const { disabledSites } = await getSettings();
@@ -126,16 +127,21 @@ chrome.tabs.onCreated.addListener((t) => markBrowser(t.pendingUrl || t.url));
 chrome.tabs.onUpdated.addListener((_id, info) => markBrowser(info.url));
 
 // Whether SwiftDL should take this browser download.
-async function shouldTake(item) {
+async function shouldTake(item, { rememberAlt = false } = {}) {
   const settings = await getSettings();
   const url = item.finalUrl || item.url;
   await log(`created #${item.id} state=${item.state} ${url}`);
   if (!settings.enabled || item.state !== "in_progress") return false;
   // blob:, data: and file: URLs only exist inside the browser.
   if (!/^https?:/i.test(url)) return false;
-  if (Date.now() < bypassUntil) { bypassUntil = 0; await log(`#${item.id} Alt held: left to the browser`); return false; }
+  if (Date.now() < bypassUntil) {
+    bypassUntil = 0;
+    if (rememberAlt) altBypass.add(url);
+    await log(`#${item.id} Alt held: left to the browser`);
+    return false;
+  }
   if ([item.url, item.finalUrl, url].some((u) => u && (browserOnce.get(String(u).split("#")[0]) || 0) > Date.now())) { await log(`#${item.id} kept by the browser, as asked in SwiftDL`); return false; }
-  if (await siteDisabled(item.referrer || url)) return false;
+  if (await siteDisabled(item.site || item.referrer || url)) return false;
   if (settings.minSizeKB > 0 && item.totalBytes > 0 && item.totalBytes < settings.minSizeKB * 1024) return false;
   return true;
 }
@@ -150,9 +156,8 @@ if (decidesFirst) {
     (async () => {
       let take = false;
       try { take = await shouldTake(item); } catch {}
-      if (!take) return suggest();
-      await takeOver(item);
-    })();
+      if (take && (await takeOver(item))) await handOver(item);
+    })().catch(() => {}).finally(suggest);
     return true; // answers later
   });
 }
@@ -171,7 +176,7 @@ if (!decidesFirst) {
 }
 
 // Types Firefox shows itself; any other application/* type is saved.
-const SHOWN = /^application\/(pdf|json|(.+\+)?xml|(x-)?javascript|ecmascript|wasm|ogg)$/;
+const SHOWN = /^application\/(pdf|(.+\+)?json|(.+\+)?xml|(x-)?javascript|ecmascript|wasm|ogg)$/;
 
 async function fileResponse(r) {
   if (r.method !== "GET" || r.statusCode < 200 || r.statusCode > 299) return {};
@@ -182,11 +187,14 @@ async function fileResponse(r) {
   if (!saved) return {};
   const item = {
     id: `r${r.requestId}`, url: r.url, state: "in_progress",
-    referrer: r.documentUrl || r.originUrl || "",
+    // The page URL selects the site's disabled setting, but is not proof that
+    // the browser sent a Referer. Forward only the actual request header.
+    site: r.documentUrl || r.originUrl || "",
+    referrer: header("referer"),
     filename: dispositionName(disposition),
     totalBytes: Number(header("content-length")) || 0,
   };
-  if (!(await shouldTake(item))) return {};
+  if (!(await shouldTake(item, { rememberAlt: true }))) return {};
   handOver(item);
   return { cancel: true };
 }
@@ -200,16 +208,18 @@ function dispositionName(value) {
 }
 
 chrome.downloads.onCreated.addListener(async (item) => {
-  if (decidesFirst || !(await shouldTake(item))) return;
-  await takeOver(item);
+  if (decidesFirst || [item.url, item.finalUrl].some((url) => url && altBypass.has(url))) return;
+  if (!(await shouldTake(item))) return;
+  if (await takeOver(item)) await handOver(item);
 });
 
 async function takeOver(item) {
-  // Drop the browser's own download at once: while it lingers, the browser
-  // shows its save box or download bubble next to SwiftDL's window.
-  await chrome.downloads.cancel(item.id).catch(() => {});
+  // If cancellation fails the browser still owns the download; leave it alone
+  // rather than starting a second copy in SwiftDL.
+  try { await chrome.downloads.cancel(item.id); }
+  catch (err) { await log(`#${item.id} left to the browser: ${err?.message || err}`); return false; }
   await chrome.downloads.erase({ id: item.id }).catch(() => {});
-  await handOver(item);
+  return true;
 }
 
 // Gives the download to SwiftDL. If the app can't be reached, the browser is

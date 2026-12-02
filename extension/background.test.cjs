@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(`${__dirname}/background.js`, "utf8");
 
-function extensionContext({ chromium = true, messages = {} } = {}) {
+function extensionContext({ chromium = true, messages = {}, settings = {}, cancelError = null } = {}) {
   const listeners = {};
   const calls = [];
   const event = (name) => ({
@@ -14,7 +14,8 @@ function extensionContext({ chromium = true, messages = {} } = {}) {
   const storageArea = () => ({
     async get(defaults) {
       if (typeof defaults === "string") return defaults === "checkedIn" ? { checkedIn: true } : {};
-      return { ...defaults };
+      const stored = typeof defaults === "object" && defaults !== null && !Array.isArray(defaults) ? settings : {};
+      return { ...defaults, ...stored };
     },
     async set() {},
     async remove() {},
@@ -25,7 +26,10 @@ function extensionContext({ chromium = true, messages = {} } = {}) {
     downloads: {
       onCreated: event("created"),
       ...(chromium ? { onDeterminingFilename: event("determiningFilename") } : {}),
-      async cancel(id) { calls.push(["cancel", id]); },
+      async cancel(id) {
+        calls.push(["cancel", id]);
+        if (cancelError) throw new Error(cancelError);
+      },
       async erase({ id }) { calls.push(["erase", id]); },
       async download({ url }) { calls.push(["download", url]); },
     },
@@ -49,7 +53,8 @@ function extensionContext({ chromium = true, messages = {} } = {}) {
   };
   const context = vm.createContext({
     chrome, console: { log() {} }, navigator: { userAgent: "test" },
-    URL, Date, Map, Promise, fetch: async () => { throw new Error("no network in tests"); },
+    URL, Date, Map, Promise,
+    fetch: async () => { throw new Error("no network in tests"); },
     setTimeout(fn) { fn(); return 0; },
   });
   vm.runInContext(source, context, { filename: "background.js" });
@@ -65,8 +70,17 @@ test("Chromium takes a download before its save dialog", async () => {
   let suggested = false;
   assert.equal(listeners.determiningFilename[0](download, () => { suggested = true; }), true);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(suggested, false);
+  assert.equal(suggested, true);
   assert.deepEqual(calls.slice(0, 2), [["cancel", 1], ["erase", 1]]);
+});
+
+test("Chromium answers the filename callback and leaves the download alone when cancellation fails", async () => {
+  const { calls, listeners } = extensionContext({ cancelError: "cancel refused" });
+  let suggested = 0;
+  listeners.determiningFilename[0](download, () => { suggested += 1; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(suggested, 1);
+  assert.deepEqual(calls, [["cancel", 1]]);
 });
 
 test("Chromium leaves a non-download page alone", async () => {
@@ -83,7 +97,7 @@ test("Firefox listens for downloadable page responses and preserves filename*", 
   assert.equal(listeners.headersReceived.length, 1);
   const result = await listeners.headersReceived[0]({
     requestId: "abc", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
-    documentUrl: "https://example.com/",
+    documentUrl: "https://parent.example/private?token=1", originUrl: "https://example.com/",
     responseHeaders: [
       { name: "Content-Type", value: "application/octet-stream" },
       { name: "Content-Disposition", value: "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.zip" },
@@ -94,11 +108,49 @@ test("Firefox listens for downloadable page responses and preserves filename*", 
   await new Promise((resolve) => setImmediate(resolve));
   const native = calls.find(([kind, message]) => kind === "native" && message.type === "download");
   assert.equal(native[1].filename, "résumé.zip");
+  assert.equal(native[1].referrer, "");
+});
+
+test("Firefox forwards only an actual Referer header, not a parent page URL", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false, settings: { disabledSites: ["parent.example"] } });
+  const request = {
+    requestId: "referrer", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
+    documentUrl: "https://parent.example/private?token=1", originUrl: "https://example.com/",
+    responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+  };
+  const result = await listeners.headersReceived[0](request);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(result.cancel, undefined);
+  assert.equal(calls.some(([kind]) => kind === "native"), false);
+  await listeners.headersReceived[0]({ ...request, documentUrl: "https://example.com/" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.find(([kind, message]) => kind === "native" && message.type === "download")[1].referrer, "");
+  await listeners.headersReceived[0]({
+    ...request, requestId: "actual-referrer", documentUrl: "https://example.com/",
+    responseHeaders: [...request.responseHeaders, { name: "Referer", value: "https://example.com/source" }],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([kind, message]) => kind === "native" && message.type === "download")[1][1].referrer, "https://example.com/source");
+});
+
+test("Firefox remembers Alt bypass when the browser download is created", async () => {
+  const { calls, listeners } = extensionContext({ chromium: false });
+  const request = {
+    requestId: "alt", method: "GET", statusCode: 200, url: "https://example.com/file.zip",
+    responseHeaders: [{ name: "Content-Type", value: "application/octet-stream" }],
+  };
+  let bypassAccepted = false;
+  listeners.message[0]({ type: "bypass" }, { tab: {} }, ({ ok }) => { bypassAccepted = ok; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(bypassAccepted, true);
+  assert.equal((await listeners.headersReceived[0](request)).cancel, undefined);
+  await listeners.created[0]({ ...download, finalUrl: "https://cdn.example.net/file.zip" });
+  assert.equal(calls.some(([kind]) => kind === "cancel" || kind === "native"), false);
 });
 
 test("Firefox does not cancel HTML or shown application types", async () => {
   const { calls, listeners } = extensionContext({ chromium: false });
-  for (const contentType of ["text/html", "application/pdf", "application/json"]) {
+  for (const contentType of ["text/html", "application/pdf", "application/json", "application/manifest+json", "application/problem+json"]) {
     const result = await listeners.headersReceived[0]({
       requestId: contentType, method: "GET", statusCode: 200, url: "https://example.com/page",
       responseHeaders: [{ name: "Content-Type", value: contentType }],
