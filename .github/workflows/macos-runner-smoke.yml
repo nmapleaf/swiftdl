@@ -3,6 +3,12 @@ name: macOS runner smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, tag or branch to build
+        default: v0.6.2
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: v0.6.2
+          ref: ${{ inputs.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,6 +49,7 @@ jobs:
         run: npm ci && npm run build
 
       - name: Build macOS bundles without uploading a release
+        id: tauri-build
         uses: tauri-apps/tauri-action@v1
         env:
           # Finder is unavailable on this headless runner; use CI's plain DMG layout.
@@ -54,26 +61,27 @@ jobs:
           uploadWorkflowArtifacts: true
           workflowArtifactNamePattern: macos-smoke-[arch]-[bundle]
 
-      # Preserve inspectable bundles if a later packaging step fails.
-      - name: Retain any completed bundles on failure
-        if: failure()
+      # Preserve only this build attempt's app when DMG packaging fails.
+      - name: Retain the completed app on packaging failure
+        if: steps.tauri-build.outcome == 'failure'
         shell: bash
         run: |
           set -euo pipefail
-          bundle_root=app/src-tauri/target/universal-apple-darwin/release/bundle
-          mkdir -p smoke-artifacts
-          for directory in dmg macos; do
-            if [[ -d "$bundle_root/$directory" ]]; then
-              cp -R "$bundle_root/$directory" smoke-artifacts/
-            fi
-          done
-          if [[ -d smoke-artifacts/macos/SwiftDL.app ]]; then
-            tar -czf smoke-artifacts/SwiftDL_0.6.2_universal.app.tar.gz -C smoke-artifacts/macos SwiftDL.app
+          target=$(cargo metadata --no-deps --format-version 1 | jq -er .target_directory)
+          bundle_root="$target/universal-apple-darwin/release/bundle"
+          app="$bundle_root/macos/SwiftDL.app"
+          dmg="$bundle_root/dmg/SwiftDL_0.6.2_universal.dmg"
+          test -d "$app"
+          staging="smoke-artifacts-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$staging"
+          tar -czf "$staging/SwiftDL_0.6.2_universal.app.tar.gz" -C "$bundle_root/macos" SwiftDL.app
+          if [[ -f "$dmg" ]]; then
+            cp "$dmg" "$staging/"
           fi
 
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: steps.tauri-build.outcome == 'failure'
         with:
-          name: macos-smoke-failed-bundles
-          path: smoke-artifacts/
+          name: macos-smoke-failed-bundles-${{ github.run_id }}-${{ github.run_attempt }}
+          path: smoke-artifacts-${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: error
