@@ -57,7 +57,7 @@ jobs:
         with:
           projectPath: app/src-tauri
           tauriScript: npx --yes @tauri-apps/cli@2
-          args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          args: --target universal-apple-darwin --verbose --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
           uploadWorkflowArtifacts: true
           workflowArtifactNamePattern: macos-smoke-[arch]-[bundle]
 
