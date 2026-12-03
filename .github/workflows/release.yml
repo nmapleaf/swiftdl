@@ -29,6 +29,16 @@ env:
 jobs:
   # One release for all builds, so parallel jobs don't race to create it.
   create-release:
+    # Reject non-owner events before creating or reusing a release draft.
+    if: >-
+      ${{
+        github.repository == 'nmapleaf/swiftdl' &&
+        github.repository_owner == 'nmapleaf' &&
+        github.actor == github.repository_owner &&
+        github.triggering_actor == github.repository_owner &&
+        (github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref_type == 'tag'))
+      }}
     runs-on: ubuntu-latest
     outputs:
       id: ${{ steps.release.outputs.id }}
