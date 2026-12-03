@@ -1,0 +1,52 @@
+# Validate the persistent macOS runner without creating or changing a release.
+name: macOS runner smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      ${{
+        github.repository == 'nmapleaf/swiftdl' &&
+        github.repository_owner == 'nmapleaf' &&
+        github.actor == github.repository_owner &&
+        github.triggering_actor == github.repository_owner &&
+        github.event_name == 'workflow_dispatch'
+      }}
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v0.6.2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # A persistent runner's installed Cargo binaries must not be pruned.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build the interface
+        working-directory: app
+        run: npm ci && npm run build
+
+      - name: Build macOS bundles without uploading a release
+        uses: tauri-apps/tauri-action@v1
+        with:
+          projectPath: app/src-tauri
+          tauriScript: npx --yes @tauri-apps/cli@2
+          args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: macos-smoke-[arch]-[bundle]
