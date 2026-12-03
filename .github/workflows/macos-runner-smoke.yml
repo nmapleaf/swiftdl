@@ -44,9 +44,36 @@ jobs:
 
       - name: Build macOS bundles without uploading a release
         uses: tauri-apps/tauri-action@v1
+        env:
+          # Finder is unavailable on this headless runner; use CI's plain DMG layout.
+          TAURI_BUNDLER_DMG_IGNORE_CI: false
         with:
           projectPath: app/src-tauri
           tauriScript: npx --yes @tauri-apps/cli@2
           args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
           uploadWorkflowArtifacts: true
           workflowArtifactNamePattern: macos-smoke-[arch]-[bundle]
+
+      # Preserve inspectable bundles if a later packaging step fails.
+      - name: Retain any completed bundles on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle_root=app/src-tauri/target/universal-apple-darwin/release/bundle
+          mkdir -p smoke-artifacts
+          for directory in dmg macos; do
+            if [[ -d "$bundle_root/$directory" ]]; then
+              cp -R "$bundle_root/$directory" smoke-artifacts/
+            fi
+          done
+          if [[ -d smoke-artifacts/macos/SwiftDL.app ]]; then
+            tar -czf smoke-artifacts/SwiftDL_0.6.2_universal.app.tar.gz -C smoke-artifacts/macos SwiftDL.app
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: macos-smoke-failed-bundles
+          path: smoke-artifacts/
+          if-no-files-found: error
