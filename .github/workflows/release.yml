@@ -234,6 +234,8 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Headless self-hosted Mac: skip Finder-only DMG window decoration.
+          TAURI_BUNDLER_DMG_IGNORE_CI: false
         with:
           projectPath: app/src-tauri
           tauriScript: npx --yes @tauri-apps/cli@2
