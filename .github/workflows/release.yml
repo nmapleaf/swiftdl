@@ -164,7 +164,7 @@ jobs:
             args: ""
           - platform: macos
             runner: [self-hosted, macOS, ARM64]
-            args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+            args: --target universal-apple-darwin --verbose --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
           - platform: ubuntu-22.04
             args: --bundles appimage,deb,rpm
           - platform: windows-11-arm
