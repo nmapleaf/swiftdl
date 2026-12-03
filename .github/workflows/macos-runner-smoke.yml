@@ -63,24 +63,26 @@ jobs:
 
       # Preserve only this build attempt's app when DMG packaging fails.
       - name: Retain the completed app on packaging failure
-        if: steps.tauri-build.outcome == 'failure'
+        id: retain-failure-artifacts
+        if: failure() && steps.tauri-build.outcome == 'failure'
         shell: bash
         run: |
           set -euo pipefail
+          version=$(jq -er .version app/src-tauri/tauri.conf.json)
           target=$(cargo metadata --no-deps --format-version 1 | jq -er .target_directory)
           bundle_root="$target/universal-apple-darwin/release/bundle"
           app="$bundle_root/macos/SwiftDL.app"
-          dmg="$bundle_root/dmg/SwiftDL_0.6.2_universal.dmg"
+          dmg="$bundle_root/dmg/SwiftDL_${version}_universal.dmg"
           test -d "$app"
           staging="smoke-artifacts-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$staging"
-          tar -czf "$staging/SwiftDL_0.6.2_universal.app.tar.gz" -C "$bundle_root/macos" SwiftDL.app
+          tar -czf "$staging/SwiftDL_${version}_universal.app.tar.gz" -C "$bundle_root/macos" SwiftDL.app
           if [[ -f "$dmg" ]]; then
             cp "$dmg" "$staging/"
           fi
 
       - uses: actions/upload-artifact@v7
-        if: steps.tauri-build.outcome == 'failure'
+        if: failure() && steps.retain-failure-artifacts.outcome == 'success'
         with:
           name: macos-smoke-failed-bundles-${{ github.run_id }}-${{ github.run_attempt }}
           path: smoke-artifacts-${{ github.run_id }}-${{ github.run_attempt }}/
