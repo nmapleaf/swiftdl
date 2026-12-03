@@ -29,6 +29,16 @@ env:
 jobs:
   # One release for all builds, so parallel jobs don't race to create it.
   create-release:
+    # Reject non-owner events before creating or reusing a release draft.
+    if: >-
+      ${{
+        github.repository == 'nmapleaf/swiftdl' &&
+        github.repository_owner == 'nmapleaf' &&
+        github.actor == github.repository_owner &&
+        github.triggering_actor == github.repository_owner &&
+        (github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref_type == 'tag'))
+      }}
     runs-on: ubuntu-latest
     outputs:
       id: ${{ steps.release.outputs.id }}
@@ -135,19 +145,31 @@ jobs:
 
   app:
     needs: create-release
+    # This gate runs before runner selection. In particular, no PR event or
+    # non-owner actor may execute release code on the persistent Mac runner.
+    if: >-
+      ${{
+        github.repository == 'nmapleaf/swiftdl' &&
+        github.repository_owner == 'nmapleaf' &&
+        github.actor == github.repository_owner &&
+        github.triggering_actor == github.repository_owner &&
+        (github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref_type == 'tag'))
+      }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows-latest
             args: ""
-          - platform: macos-latest
-            args: --target universal-apple-darwin --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+          - platform: macos
+            runner: [self-hosted, macOS, ARM64]
+            args: --target universal-apple-darwin --verbose --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
           - platform: ubuntu-22.04
             args: --bundles appimage,deb,rpm
           - platform: windows-11-arm
             args: ""
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner || matrix.platform }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -161,9 +183,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      # Cargo's registry, git dependencies and target directory are cached;
+      # this Tauri/Rust build never invokes xcodebuild or uses DerivedData.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: ${{ matrix.platform != 'macos' }}
 
       - uses: actions/setup-node@v7
         with:
@@ -194,7 +220,7 @@ jobs:
           fi
 
       - name: Confirm the release tag and draft status
-        if: matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'macos' || matrix.platform == 'ubuntu-22.04'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -204,10 +230,12 @@ jobs:
           test "$release" = "$TAG"$'\t'true
 
       - name: Build and upload with tauri-action
-        if: matrix.platform == 'macos-latest' || matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'macos' || matrix.platform == 'ubuntu-22.04'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Headless self-hosted Mac: skip Finder-only DMG window decoration.
+          TAURI_BUNDLER_DMG_IGNORE_CI: false
         with:
           projectPath: app/src-tauri
           tauriScript: npx --yes @tauri-apps/cli@2
