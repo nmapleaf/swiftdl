@@ -4,6 +4,7 @@
   "extensionDescription": { "message": "Sends your downloads to SwiftDL for faster, resumable downloading, and adds a download button to videos.", "description": "Extension description" },
   "openApp": { "message": "Open SwiftDL", "description": "Open the desktop application" },
   "downloadWith": { "message": "Download with SwiftDL", "description": "Download action and context menu" },
+  "downloadWithHint": { "message": "Download with SwiftDL (drag to move)", "description": "Movable video overlay button tooltip" },
   "downloadVideo": { "message": "Download video", "description": "Video overlay button" },
   "checking": { "message": "Checking", "description": "Connection is being checked" },
   "connected": { "message": "Connected", "description": "Desktop application is connected" },

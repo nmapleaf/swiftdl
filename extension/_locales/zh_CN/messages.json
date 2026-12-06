@@ -4,6 +4,7 @@
   "extensionDescription": { "message": "将下载交给 SwiftDL，享受更快的多连接下载与断点续传，并为视频添加下载按钮。", "description": "扩展描述" },
   "openApp": { "message": "打开 SwiftDL", "description": "打开桌面应用" },
   "downloadWith": { "message": "使用 SwiftDL 下载", "description": "下载操作与右键菜单" },
+  "downloadWithHint": { "message": "使用 SwiftDL 下载（拖动可移动位置）", "description": "可拖动的视频浮层按钮提示" },
   "downloadVideo": { "message": "下载视频", "description": "视频浮层按钮" },
   "checking": { "message": "正在检查", "description": "正在检查连接" },
   "connected": { "message": "已连接", "description": "桌面应用已连接" },

@@ -6,6 +6,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Drag the video download button out of the way when it covers a site control (#31).
+
 ## [0.6.2] - 2026-12-02
 
 ### Fixed
