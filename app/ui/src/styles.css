@@ -231,10 +231,18 @@ kbd {
 .ob-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .ob-text b { font-weight: 600; color: var(--text-2); margin-right: 6px; }
 .ob-actions { display: flex; align-items: center; gap: 2px; flex: none; }
-.ob-actions .link-btn { height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; }
+.ob-actions .link-btn { height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; white-space: nowrap; }
 .ob-actions .link-btn:hover { background: var(--accent-soft); }
 .ob-actions .sq-btn { width: 26px; height: 26px; }
 .ob-actions .sq-btn svg.ic { width: 14px; height: 14px; }
+/* Update download progress, inside the update banner */
+.up-progress {
+  position: absolute; left: 0; bottom: 0;
+  height: 3px; width: 0;
+  background: var(--accent);
+  transition: width .2s ease-out;
+}
+@media (prefers-reduced-motion: reduce) { .up-progress { transition: none; } }
 
 /* browser list */
 /* Browsers: their real logos, greyed when not installed. Status is text. */
@@ -587,7 +595,7 @@ code { font: 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospac
 .cat-folder .sq-btn { flex: none; width: 28px; height: 28px; }
 .cats-foot { display: flex; align-items: center; gap: 12px; font-size: 12px; padding-top: 4px; }
 .cats-foot .muted { flex: 1; line-height: 1.45; }
-.cats-foot .link-btn { flex: none; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; }
+.cats-foot .link-btn { flex: none; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--accent); font-weight: 550; white-space: nowrap; }
 .cats-foot .link-btn:hover { background: var(--accent-soft); }
 
 /* Connect your phone */

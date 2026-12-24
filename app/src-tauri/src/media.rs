@@ -458,6 +458,51 @@ fn update_in_background(ytdlp: &Path) {
     });
 }
 
+fn is_403_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("http error 403") || lower.contains("403: forbidden")
+}
+
+/// Updates yt-dlp (at most once every 10 minutes so a batch of blocked links
+/// doesn't hammer GitHub) and clears its cache before retrying a 403 failure.
+async fn refresh_ytdlp_and_cache(client: &Client, ytdlp: &Path, note: &Note) {
+    let _guard = TOOLS.lock().await;
+    let should_update = std::fs::metadata(stamp_path())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_none_or(|age| age >= Duration::from_secs(10 * 60));
+
+    if should_update {
+        set_note(note, "Updating yt-dlp");
+        stamp_update();
+        if cfg!(target_os = "macos") {
+            if let Err(e) = install_macos_ytdlp(client, note).await {
+                crate::log::line(&format!("couldn't update yt-dlp after 403: {e:#}"));
+            }
+        } else {
+            let ytdlp = ytdlp.to_path_buf();
+            let res = tokio::task::spawn_blocking(move || {
+                command(&ytdlp).arg("-U").stdout(Stdio::null()).stderr(Stdio::null()).status()
+            })
+            .await;
+            if let Ok(Err(e)) = res {
+                crate::log::line(&format!("couldn't run yt-dlp -U after 403: {e:#}"));
+            }
+        }
+    }
+
+    set_note(note, "Clearing yt-dlp cache");
+    let ytdlp = ytdlp.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || {
+        command(&ytdlp).arg("--rm-cache-dir").stdout(Stdio::null()).stderr(Stdio::null()).status()
+    })
+    .await;
+    if let Ok(Err(e)) = res {
+        crate::log::line(&format!("couldn't clear yt-dlp cache after 403: {e:#}"));
+    }
+}
+
 /// ffmpeg itself, if we have it.
 pub fn ffmpeg_path() -> Option<PathBuf> {
     ffmpeg_dir().map(|d| d.join(FFMPEG_EXE))
@@ -1112,7 +1157,7 @@ pub async fn run(
     // First without a JavaScript runtime: yt-dlp gets going several seconds
     // sooner, and it nearly always works. If it fails, try once more with one.
     let (mut exit, mut stderr) = attempt(
-        &tools, &job, &progress, &note, &cancel, stream, merges, false,
+        &tools, &job, &progress, &note, &cancel, stream, merges, false, true,
     )
     .await?;
     if exit == Some(false) && js_runtime().is_some() && !cancel.is_cancelled() {
@@ -1124,9 +1169,26 @@ pub async fn run(
         set_note(&note, "Starting");
         progress.downloaded.store(0, Ordering::Relaxed);
         (exit, stderr) = attempt(
-            &tools, &job, &progress, &note, &cancel, stream, merges, true,
+            &tools, &job, &progress, &note, &cancel, stream, merges, true, false,
         )
         .await?;
+    }
+    // YouTube frequently returns HTTP 403 mid-download when yt-dlp or its cache
+    // is stale. Automatically update yt-dlp, clear its cache, and retry once.
+    if exit == Some(false) && !stream && !cancel.is_cancelled() && is_403_error(&stderr) {
+        crate::log::line("yt-dlp hit HTTP 403; updating yt-dlp, clearing cache, and retrying once");
+        refresh_ytdlp_and_cache(client, &tools.ytdlp, &note).await;
+        if cancel.is_cancelled() {
+            exit = None;
+        } else {
+            set_note(&note, "Retrying");
+            progress.downloaded.store(0, Ordering::Relaxed);
+            (exit, stderr) = attempt(
+                &tools, &job, &progress, &note, &cancel, stream, merges,
+                js_runtime().is_some(), false,
+            )
+            .await?;
+        }
     }
     progress.connections.store(0, Ordering::Relaxed);
     *note.lock().unwrap() = None;
@@ -1672,6 +1734,7 @@ async fn attempt(
     stream: bool,
     merges: bool,
     with_js: bool,
+    reuse_lookup: bool,
 ) -> Result<(Option<bool>, String)> {
     let mut cmd = if with_js {
         ytdlp_command(&tools.ytdlp)
@@ -1695,9 +1758,9 @@ async fn attempt(
     // yt-dlp treats % in the output name as a template field.
     cmd.arg("-o")
         .arg(job.dest.to_string_lossy().replace('%', "%%"));
-    // A saved lookup skips yt-dlp's slowest step. (The retry with a JS
-    // runtime looks the video up afresh, in case the saved one was the trouble.)
-    match if with_js {
+    // A saved lookup skips yt-dlp's slowest step on the first try. Retries
+    // look the video up afresh in case the saved address caused the failure.
+    match if with_js || !reuse_lookup {
         None
     } else {
         wait_for_lookup(&job.url).await
@@ -1881,6 +1944,15 @@ mod tests {
                 .unwrap()
                 .starts_with("The site no longer gives out this stream link")
         );
+    }
+
+    #[test]
+    fn spots_403_errors() {
+        assert!(is_403_error("ERROR: unable to download video data: HTTP Error 403: Forbidden"));
+        assert!(is_403_error("http error 403"));
+        assert!(is_403_error("403: Forbidden from youtube.com"));
+        assert!(!is_403_error("ERROR: HTTP Error 404: Not Found"));
+        assert!(!is_403_error("Video unavailable"));
     }
 
     #[cfg(unix)]

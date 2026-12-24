@@ -103,7 +103,7 @@ export interface Incoming {
 }
 
 export interface AppState { items: Item[]; settings: Settings; pending: Incoming[]; version: string }
-export interface UpdateInfo { version: string; page: string; asset: string | null }
+export interface UpdateInfo { version: string; page: string; size: number; canInstall: boolean }
 /** Phone pairing: "ready" with a link and QR code, or why not. */
 export interface PhoneLink { state: "ready" | "restart" | "offline" | "off"; url: string | null; qr: string | null }
 /** The AI assistant (MCP) connection, and the program assistants start. */
@@ -168,12 +168,13 @@ export interface Commands {
   forget_confirm: [{ token: number }, void];
   show_main: [void, void];
   check_update: [void, UpdateInfo | null];
-  install_update: [{ url: string }, void];
+  install_update: [{ version: string; attempt: number }, void];
 }
 export interface Events {
   downloads: Item[];
   settings: Settings;
   incoming: unknown;
+  "update-progress": { attempt: number; phase: "downloading" | "verifying" | "starting"; downloaded: number; total: number | null };
 }
 
 // ---------- the Tauri globals (withGlobalTauri) ----------

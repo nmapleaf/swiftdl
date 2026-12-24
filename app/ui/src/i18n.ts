@@ -323,6 +323,9 @@ const en = {
   "download.gettingVideoDetails": "Getting video details",
   "download.unpacking": "Unpacking {label}",
   "download.merging": "Merging video and audio",
+  "download.updatingYtdlp": "Updating yt-dlp",
+  "download.clearingYtdlpCache": "Clearing yt-dlp cache",
+  "download.retrying": "Retrying",
   "download.finishing": "Finishing",
   "download.checkingFile": "Checking the file",
   "download.videoStatus": "{note}{ellipsis}",
@@ -516,11 +519,20 @@ const en = {
   "onboard.text": "Catch downloads automatically and get a download button on videos",
   "update.available": "SwiftDL {version} is available",
   "update.downloading": "Downloading the update…",
+  "update.verifying": "Checking the download…",
+  "update.starting": "Installing update. SwiftDL will restart.",
   "update.current": "You have {version}",
   "update.install": "Install and restart",
   "update.get": "Get it",
   "update.skip": "Skip this version",
   "update.failed": "Update failed: {error}",
+  "update.failedTitle": "Update failed",
+  "update.retry": "Retry",
+  "update.progress": "Update download",
+  "update.downloadedOf": "{downloaded} of {total}",
+  "update.sizeMismatch": "The downloaded update is {downloaded} bytes, but the release says {expected} bytes. The file was deleted.",
+  "update.digestMismatch": "The downloaded update did not match its published SHA-256 digest. The file was deleted.",
+  "update.versionChanged": "SwiftDL {version} is now available. Check the new release and try again.",
   "window.minimize": "Minimize",
   "window.close": "Close",
 } as const;
@@ -840,6 +852,9 @@ const zhCN: Catalog = {
   "download.gettingVideoDetails": "正在获取视频详情",
   "download.unpacking": "正在解压 {label}",
   "download.merging": "正在合并视频和音频",
+  "download.updatingYtdlp": "正在更新 yt-dlp",
+  "download.clearingYtdlpCache": "正在清理 yt-dlp 缓存",
+  "download.retrying": "正在重试",
   "download.finishing": "正在完成",
   "download.checkingFile": "正在检查文件",
   "download.videoStatus": "{note}{ellipsis}",
@@ -1033,15 +1048,32 @@ const zhCN: Catalog = {
   "onboard.text": "自动接管下载，并在视频上显示下载按钮",
   "update.available": "SwiftDL {version} 已可用",
   "update.downloading": "正在下载更新…",
+  "update.verifying": "正在校验更新文件…",
+  "update.starting": "正在安装更新，SwiftDL 将重启。",
   "update.current": "当前版本为 {version}",
   "update.install": "安装并重启",
   "update.get": "获取更新",
   "update.skip": "跳过此版本",
   "update.failed": "更新失败：{error}",
+  "update.failedTitle": "更新失败",
+  "update.retry": "重试",
+  "update.progress": "更新下载进度",
+  "update.downloadedOf": "已下载 {downloaded}，共 {total}",
+  "update.sizeMismatch": "下载的更新大小为 {downloaded} 字节，但发布信息标明为 {expected} 字节。该文件已删除。",
+  "update.digestMismatch": "下载的更新未通过发布信息中的 SHA-256 校验，该文件已删除。",
+  "update.versionChanged": "SwiftDL {version} 现已可用，请查看新版本后重试。",
   "window.minimize": "最小化",
   "window.close": "关闭",
 };
 export const messages: Record<Language, Catalog> = { en, "zh-CN": zhCN };
+export function localizedUpdateError(language: string, error: string): string {
+  const size = /update-size-mismatch:(\d+):(\d+)/.exec(error);
+  if (size) return translate(language, "update.sizeMismatch", { downloaded: size[1], expected: size[2] });
+  if (error.includes("update-digest-mismatch")) return translate(language, "update.digestMismatch");
+  const version = /update-version-changed:(\S+)/.exec(error);
+  if (version) return translate(language, "update.versionChanged", { version: version[1] });
+  return error;
+}
 export function pluralKey<K extends MessageKey & `${string}Plural`>(key: K extends `${infer Base}Plural` ? Base : never, count: number): MessageKey {
   return count === 1 ? key : `${key}Plural`;
 }

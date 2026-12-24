@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - Drag the video download button out of the way when it covers a site control (#31).
+- Update downloads show progress and are checked against the release's SHA-256 digest before the installer runs; a mismatched download is deleted, never started.
+
+### Fixed
+- Servers that reject the initial Range request are retried with a plain GET, keeping their files downloadable.
+- A yt-dlp download that fails with HTTP 403 updates the tool, clears its cache and retries once.
 
 ## [0.6.2] - 2026-12-02
 

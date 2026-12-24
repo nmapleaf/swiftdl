@@ -39,13 +39,26 @@ fn direct_url(url: &str) -> String {
 /// range, so we must download in a single stream.
 pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> Result<RemoteFile> {
     let url = &direct_url(url);
-    let resp = client
+    let mut resp = client
         .get(url)
         .headers(headers.clone())
         .header(header::RANGE, "bytes=0-0")
         .send()
         .await
         .with_context(|| format!("could not connect to {url}"))?;
+
+    // Some endpoints reject `Range: bytes=0-0` even though a plain GET succeeds.
+    if matches!(
+        resp.status(),
+        StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+    ) {
+        resp = client
+            .get(url)
+            .headers(headers.clone())
+            .send()
+            .await
+            .with_context(|| format!("could not connect to {url}"))?;
+    }
 
     let status = resp.status();
     if !status.is_success() {
@@ -156,5 +169,31 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize("../evil/na:me?.txt"), "na_me_.txt");
         assert_eq!(sanitize("trailing..."), "trailing");
+    }
+
+    #[tokio::test]
+    async fn probe_falls_back_to_plain_get_on_416_without_content_length() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                if req.contains("\r\nrange:") {
+                    let _ = s.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+                } else {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                    );
+                }
+            }
+        });
+        let client = crate::build_client().unwrap();
+        let remote = probe(&client, &format!("http://127.0.0.1:{port}/stream.bin"), &header::HeaderMap::new()).await.unwrap();
+        assert_eq!(remote.filename, "stream.bin");
+        assert_eq!(remote.size, None);
+        assert!(!remote.resumable);
     }
 }

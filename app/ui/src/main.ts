@@ -6,8 +6,9 @@ import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, PhoneLink, AiSetup } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
 import type { Category } from "./util";
-import { normalizeLanguage, translate, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
+import { normalizeLanguage, translate, localizedUpdateError, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
+import { openUpdatePage } from "./update-open";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
@@ -1492,22 +1493,90 @@ function ingest(items: Item[]) {
 // Updates: check a few seconds after start, then twice a day. A dismissed
 // version stays quiet; the next one shows again.
 let update: UpdateInfo | null = null;
-let updateBusy = false;
 const SKIP_KEY = "swiftdl.skipUpdate";
-function renderUpdate(busy = updateBusy) {
-  updateBusy = busy;
-  const card = $("update");
+// The install's phase lives here, not in renderUpdate's arguments, so a
+// periodic re-check or a re-render can never wipe an in-progress banner.
+type Phase =
+  | { kind: "idle" }
+  | { kind: "downloading"; downloaded: number; total: number | null }
+  | { kind: "verifying" }
+  | { kind: "starting" }
+  | { kind: "error"; message: string };
+let phase: Phase = { kind: "idle" };
+let updateAttempt = 0;
+const notSkipped = () => {
   let skipped = "";
   try { skipped = localStorage.getItem(SKIP_KEY) || ""; } catch {}
-  card.hidden = !update || update.version === skipped;
+  return update?.version !== skipped;
+};
+function renderUpdate() {
+  const card = $("update");
+  card.hidden = !update || !notSkipped();
   if (card.hidden || !update) return;
-  const install = t(update.asset ? (update.asset.endsWith(".exe") ? "update.install" : "update.download") : "update.get");
+  if (phase.kind !== "idle" && phase.kind !== "error") {
+    const label = phase.kind === "downloading" ? t("update.downloading")
+      : phase.kind === "verifying" ? t("update.verifying")
+      : t("update.starting");
+    // The live region only ever carries the phase; the ticking percent goes
+    // to its own plain span, so screen readers hear the phase, not the noise.
+    card.innerHTML = `<span class="ob-icon">${icon("download")}</span>
+      <span class="ob-text"><b>${esc(t("update.available", { version: update.version }))}</b><span class="up-status" aria-live="polite">${esc(label)}</span><span class="up-percent"></span></span>
+      <span class="up-progress" role="progressbar" aria-label="${esc(t("update.progress"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden></span>`;
+    if (phase.kind === "downloading") {
+      renderProgress({ downloaded: phase.downloaded, total: phase.total });
+    }
+    return;
+  }
+  if (phase.kind === "error") {
+    const message = localizedUpdateError(currentLanguage, phase.message);
+    card.innerHTML = `<span class="ob-icon">${icon("download")}</span>
+      <span class="ob-text"><b>${esc(t("update.failedTitle"))}</b><span class="up-status" aria-live="polite" title="${esc(message)}">${esc(message)}</span></span>
+      <span class="ob-actions"><button class="link-btn" data-notes>${t("update.notes")}</button><button class="link-btn" data-install>${t("update.retry")}</button><button class="sq-btn" data-skip title="${esc(t("update.skip"))}">${icon("x")}</button></span>
+      <span class="up-progress" hidden></span>`;
+    return;
+  }
+  const install = t(update.canInstall ? "update.install" : "update.get");
   card.innerHTML = `<span class="ob-icon">${icon("download")}</span>
-    <span class="ob-text"><b>${esc(t("update.available", { version: update.version }))}</b>${busy ? t("update.downloading") : esc(t("update.current", { version: state.version }))}</span>
-    <span class="ob-actions">${busy ? "" : `<button class="link-btn" data-notes>${t("update.notes")}</button><button class="link-btn" data-install>${install}</button><button class="sq-btn" data-skip title="${esc(t("update.skip"))}">${icon("x")}</button>`}</span>`;
+    <span class="ob-text"><b>${esc(t("update.available", { version: update.version }))}</b><span class="up-status">${esc(t("update.current", { version: state.version }))}</span></span>
+    <span class="ob-actions"><button class="link-btn" data-notes>${t("update.notes")}</button><button class="link-btn" data-install>${install}</button><button class="sq-btn" data-skip title="${esc(t("update.skip"))}">${icon("x")}</button></span>
+    <span class="up-progress" role="progressbar" aria-label="${esc(t("update.progress"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden></span>`;
+}
+function fmtMb(bytes: number) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+/** The bar inside the update banner; only its value and the percent change here. */
+function renderProgress(p: { downloaded: number; total: number | null }) {
+  if (phase.kind !== "downloading") return;
+  phase.downloaded = p.downloaded;
+  if (p.total != null) phase.total = p.total;
+  const card = $("update"), bar = card.querySelector(".up-progress") as HTMLElement | null;
+  const percentEl = card.querySelector(".up-percent");
+  if (!bar) return;
+  const total = phase.total;
+  bar.hidden = total == null || total === 0;
+  if (total != null && total > 0) {
+    const percent = Math.min(100, Math.max(0, (p.downloaded / total) * 100));
+    bar.style.width = `${percent}%`;
+    bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+    const of = t("update.downloadedOf", { downloaded: fmtMb(p.downloaded), total: fmtMb(total) });
+    bar.setAttribute("aria-valuetext", of);
+    if (percentEl) percentEl.textContent = ` ${Math.round(percent)}%, ${of}`;
+  } else if (percentEl) {
+    percentEl.textContent = ` ${fmtMb(p.downloaded)}`;
+  }
 }
 async function checkUpdate() {
-  try { update = await invoke("check_update"); } catch { return; }
+  // An install in flight owns the banner; the 12-hour re-check must not touch it.
+  if (phase.kind !== "idle" && phase.kind !== "error") return;
+  let fresh: UpdateInfo | null;
+  try { fresh = await invoke("check_update"); } catch { return; }
+  // The install may have started while this check was in flight; its result
+  // is stale then, and must not overwrite (or clear) the busy banner.
+  if (phase.kind !== "idle" && phase.kind !== "error") return;
+  // A newer release replaces the banner wholesale, so a lingering error for
+  // the old one must not stick to it.
+  if (phase.kind === "error" && fresh?.version !== update?.version) phase = { kind: "idle" };
+  update = fresh;
   renderUpdate();
 }
 $("update").addEventListener("click", async (e) => {
@@ -1516,13 +1585,60 @@ $("update").addEventListener("click", async (e) => {
   if (b.hasAttribute("data-notes")) invoke("open_url", { url: update.page });
   else if (b.hasAttribute("data-skip")) {
     try { localStorage.setItem(SKIP_KEY, update.version); } catch {}
+    phase = { kind: "idle" };
     renderUpdate();
   } else if (b.hasAttribute("data-install")) {
-    renderUpdate(true);
-    try { await invoke("install_update", { url: update.asset || update.page }); renderUpdate(false); }
-    catch (err) { renderUpdate(false); toast(esc(t("update.failed", { error: String(err) }))); }
+    const attempt = ++updateAttempt;
+    const attemptedVersion = update.version;
+    // Without an in-place install the backend only opens the release page;
+    // open it here so the banner never claims to be downloading.
+    if (!update.canInstall) {
+      const page = update.page;
+      await openUpdatePage(
+        () => invoke("open_url", { url: page }),
+        () => attempt === updateAttempt && update?.version === attemptedVersion,
+        () => {
+          if (phase.kind === "error") { phase = { kind: "idle" }; renderUpdate(); }
+        },
+        (message) => {
+          phase = { kind: "error", message };
+          renderUpdate();
+          checkUpdate();
+        },
+      );
+      return;
+    }
+    phase = { kind: "downloading", downloaded: 0, total: update.size || null };
+    renderUpdate();
+    try {
+      await invoke("install_update", { version: update.version, attempt });
+      phase = { kind: "idle" };
+      renderUpdate();
+    } catch (err) {
+      phase = { kind: "error", message: String(err) };
+      renderUpdate();
+      // The release may have moved since the banner was shown; the error text
+      // stays up, but Retry and the banner must reflect the new release.
+      checkUpdate();
+    }
   }
 });
+// Progress for an in-place update, streamed by the installer download. Tauri
+// does not promise the event lands before the invoke reply, so a late event
+// must never light the banner up on its own: only an install in flight listens.
+listen("update-progress", (e) => {
+  const { attempt, phase: kind, downloaded, total } = e.payload;
+  if (attempt !== updateAttempt) return;
+  if (phase.kind !== "downloading" && phase.kind !== "verifying") return;
+  if (kind === "downloading") {
+    renderProgress({ downloaded, total });
+  } else if (kind === "verifying" || kind === "starting") {
+    if (phase.kind !== kind) {
+      phase = { kind };
+      renderUpdate();
+    }
+  }
+}).catch(() => {});
 async function boot() {
   hydrate();
   const s = await invoke("get_state");

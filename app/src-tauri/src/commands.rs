@@ -85,6 +85,13 @@ fn check_add(req: &AddRequest) -> Result<(), String> {
     if req.filename.trim().is_empty() {
         return Err("File name is empty".into());
     }
+    let name = req.filename.trim();
+    let mut components = std::path::Path::new(name).components();
+    let plain = matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none();
+    if !plain || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err("File name must be one plain file name, not a path".into());
+    }
     Ok(())
 }
 
@@ -116,6 +123,23 @@ mod tests {
         assert!(check_add(&req("magnet:?xt=urn:btih:abc", false)).is_err(), "magnet only as a torrent");
         assert!(check_add(&req("file:///etc/passwd", false)).is_err());
         assert!(check_add(&req("C:/not/there.torrent", true)).is_err());
+    }
+
+    #[test]
+    fn refuses_paths_instead_of_plain_file_names() {
+        for name in [
+            "../escape", "..\\escape", "/tmp/escape", "C:\\temp\\escape", "dir/file",
+            "dir\\file", ".", "..", "bad\0name",
+        ] {
+            let mut req = req("https://example.com/a.iso", false);
+            req.filename = name.into();
+            assert!(check_add(&req).is_err(), "must refuse {name:?}");
+        }
+        for name in ["name", "report.pdf", "name (1).iso"] {
+            let mut req = req("https://example.com/a.iso", false);
+            req.filename = name.into();
+            assert!(check_add(&req).is_ok(), "must accept {name:?}");
+        }
     }
 }
 
@@ -373,25 +397,83 @@ pub fn open_new_download(m: Mgr, url: String) {
 
 #[tauri::command]
 pub async fn check_update(m: Mgr<'_>) -> Result<Option<crate::update::Update>, String> {
-    crate::update::check(m.client()).await.map_err(|e| {
+    let update = crate::update::check(m.client()).await.map_err(|e| {
         crate::log::line(&format!("update check failed: {e:#}"));
         format!("{e:#}")
-    })
+    })?;
+    match &update {
+        Some(u) => crate::log::line(&format!(
+            "update: found version {} (can_install: {})",
+            u.version, u.can_install
+        )),
+        None => crate::log::line("update: no newer release"),
+    }
+    Ok(update)
 }
 
-/// Installs a release: on Windows downloads and runs the installer, then quits
-/// so it can replace this app; elsewhere opens the download in the browser.
+/// Installs the update the UI showed, re-checked here so the webview never
+/// picks the asset: on Windows the verified installer is downloaded, the app
+/// state is saved, then the installer runs and the app quits so it can replace
+/// this build; elsewhere the re-checked release page opens in the browser.
+/// Refuses when nothing newer exists or the release changed since the banner
+/// was shown.
 #[tauri::command]
-pub async fn install_update(m: Mgr<'_>, url: String) -> Result<(), String> {
-    if cfg!(windows) && url.ends_with(".exe") {
-        crate::update::run_installer(m.client(), &url).await.map_err(|e| {
+pub async fn install_update(m: Mgr<'_>, version: String, attempt: u64) -> Result<(), String> {
+    // One install at a time, regardless of what the UI shows.
+    if !crate::update::begin_install() {
+        return Err("an update is already being installed".into());
+    }
+    let update = crate::update::check(m.client()).await.map_err(|e| {
+        crate::update::end_install();
+        crate::log::line(&format!("update install failed: {e:#}"));
+        format!("{e:#}")
+    })?;
+    let Some(update) = update else {
+        crate::update::end_install();
+        crate::log::line("update install refused: already up to date");
+        return Err("already up to date".into());
+    };
+    if update.version != version {
+        crate::update::end_install();
+        crate::log::line(&format!(
+            "update install refused: the release moved to {} while the banner showed {version}",
+            update.version
+        ));
+        return Err(format!("update-version-changed:{}", update.version));
+    }
+    if cfg!(windows) && update.can_install {
+        let (url, name, digest, size) = update.parts();
+        // Download and verify first; only then may anything replace this app.
+        let path = crate::update::download_installer(
+            m.app_handle(),
+            m.client(),
+            &url,
+            &name,
+            digest.as_deref(),
+            size,
+            attempt,
+        )
+        .await
+        .map_err(|e| {
+            crate::update::end_install();
             crate::log::line(&format!("update install failed: {e:#}"));
             format!("{e:#}")
         })?;
         m.save();
+        crate::update::emit_starting(m.app_handle(), size, attempt);
+        if let Err(e) = crate::update::spawn_installer(&path).await {
+            crate::update::end_install();
+            crate::log::line(&format!("update install failed: {e:#}"));
+            return Err(format!("{e:#}"));
+        }
         m.app_handle().exit(0);
         Ok(())
     } else {
-        m.app_handle().opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+        // Not exiting, so the install slot must be free for the next try.
+        crate::update::end_install();
+        m.app_handle()
+            .opener()
+            .open_url(update.page, None::<&str>)
+            .map_err(|e| e.to_string())
     }
 }

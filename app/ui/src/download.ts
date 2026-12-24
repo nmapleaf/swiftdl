@@ -94,7 +94,7 @@ function setLanguage(next?: string | null) {
 
 function refreshConfirmation() {
   if (activeWindow === "confirm" && confirmationError) {
-    $("c-size").innerHTML = `<span class="err">${esc(t("download.reachFile", { error: confirmationError }))}</span>`;
+    $("c-size").innerHTML = `<span>${t("download.unknownSize")}</span><span class="err">${esc(t("download.reachFile", { error: confirmationError }))}</span>`;
   } else if (activeWindow === "confirm" && confirmation) {
     const info = confirmation as ProbeInfo;
     $("c-size").innerHTML = `<span>${info.size != null ? bytes(info.size) : t("download.unknownSize")}</span><span class="muted">${info.resumable ? t("download.resumable", { count: settingsConnections }) : t("download.noResume")}</span>`;
@@ -121,6 +121,9 @@ function localizedNote(note: string) {
   if (note === "Adding subtitles") return t("download.addingSubtitles");
   if (note === "Removing sponsor segments") return t("download.removingSponsors");
   if (note === "Adding title and cover") return t("download.addingMetadata");
+  if (note === "Updating yt-dlp") return t("download.updatingYtdlp");
+  if (note === "Clearing yt-dlp cache") return t("download.clearingYtdlpCache");
+  if (note === "Retrying") return t("download.retrying");
   return note;
 }
 
@@ -190,8 +193,18 @@ async function confirmView(token: number) {
     $("c-start").disabled = false;
   } catch (e) {
     confirmationError = String(e);
-    $("c-name").value = inc.filename || "download";
-    $("c-size").innerHTML = `<span class="err">${esc(t("download.reachFile", { error: String(e) }))}</span>`;
+    let fallback = (inc.filename || "").split(/[\\/]/).pop() || "";
+    if (!fallback) {
+      try { fallback = decodeURIComponent(new URL(inc.url).pathname).split("/").filter(Boolean).pop() || ""; } catch {}
+    }
+    fallback = safeName(fallback, "download");
+    $("c-name").value = fallback;
+    const category = catOf(fallback, settings.categories);
+    $("c-cat").value = category;
+    $("c-tile").innerHTML = glyph(category, fallback);
+    setDir(dirFor(category));
+    $("c-size").innerHTML = `<span>${t("download.unknownSize")}</span><span class="err">${esc(t("download.reachFile", { error: String(e) }))}</span>`;
+    $("c-start").disabled = false;
   }
   styledSelect($("c-cat") as HTMLSelectElement);
   $("c-cat").onchange = () => { $("c-tile").innerHTML = glyph($("c-cat").value, $("c-name").value); if (!dirTouched) setDir(dirFor($("c-cat").value)); };
@@ -221,7 +234,7 @@ async function confirmView(token: number) {
 // ---------- New download from a video site (YouTube and others) ----------
 // These go through yt-dlp: the page is probed for its qualities, and the
 // chosen one becomes the download's format.
-const safeName = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 150) || "video";
+const safeName = (s: string, fallback = "video") => s.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 150) || fallback;
 async function mediaView(token: number, inc: Incoming, settings: Settings, headers: Header[]) {
   activeWindow = "media";
   confirmationError = "";
