@@ -9,10 +9,11 @@ import type { Category } from "./util";
 import { normalizeLanguage, translate, localizedUpdateError, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 import { openUpdatePage } from "./update-open";
+import { expandPastedLinks, firstUrl, urlDisplayName } from "./links";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
-type CountKey = "composer.metalinkAdded" | "toast.adding" | "playlist.downloadCount" | "grab.downloadCount";
+type CountKey = "composer.metalinkAdded" | "toast.adding" | "playlist.downloadCount" | "grab.downloadCount" | "grab.review";
 const countText = (key: CountKey, count: number) => t(pluralKey(key, count), { count });
 // Translate in place: icons and listeners on the surrounding controls survive.
 function applyLanguage(language?: string | null) {
@@ -74,7 +75,7 @@ function renderDynamicChrome() {
     setState(add.kind, add.kind === "error" ? t(add.errorKey, { error: add.error }) : "");
   }
   if ($("dlg-playlist").open) { renderPlaylistControls(); renderPlaylistState(); }
-  if ($("dlg-grab").open) { renderGrabControls(); renderGrabState(); }
+  if ($("dlg-grab").open) { renderGrabHeader(); renderGrabControls(); renderGrabState(); }
 }
 const target = (e: Event) => e.target as HTMLElement;
 
@@ -128,6 +129,7 @@ const state: State = {
   items: [], settings: null, view: "all", search: "", selected: null, picked: new Set<number>(), pending: [],
   speedHist: new Map(), totalHist: [], typesOpen: true, integration: null,
 };
+let selecting = false;
 const settings = (): Settings => state.settings as Settings;
 interface View { name: MessageKey; icon: string; test: (i: Item) => boolean }
 const VIEWS: Record<string, View> = {
@@ -252,12 +254,30 @@ function renderNav() {
 
 // ---------- header ----------
 function renderHeader(list: Item[]) {
+  if (selecting && !list.length) {
+    selecting = false;
+    state.picked.clear();
+  }
   const v = VIEWS[state.view];
   $("h-icon").innerHTML = v ? icon(v.icon) : typeIcon(state.view);
   $("h-name").textContent = v ? t(v.name) : categoryName(state.view);
   $("h-count").textContent = list.length ? String(list.length) : "";
   $("btn-pause-all").hidden = !list.some(isActive);
   $("btn-resume-all").hidden = !list.some((i) => i.status === "paused" || i.status === "error");
+  $("btn-select").hidden = !list.length;
+  $("btn-select").textContent = t(selecting ? "action.done" : "action.select");
+  $("btn-select").title = t(selecting ? "action.selectDoneHint" : "action.selectHint");
+  const showBulk = selecting || state.picked.size > 1;
+  $("bulk-bar").hidden = !showBulk || !list.length;
+  if (showBulk && list.length) {
+    const pickedItems = list.filter((i) => state.picked.has(i.id));
+    const n = pickedItems.length;
+    $("bulk-count").textContent = t("bulk.selected", { count: n });
+    $("bulk-all").textContent = t(list.length && n === list.length ? "common.selectNone" : "common.selectAll");
+    $("bulk-pause").disabled = !pickedItems.some(isActive);
+    $("bulk-resume").disabled = !pickedItems.some((i) => i.status === "paused" || i.status === "error");
+    $("bulk-delete").disabled = !n;
+  }
 }
 
 // ---------- list ----------
@@ -284,8 +304,21 @@ function meta(it: Item) {
   }
 }
 function updateRow(el: RowEl, it: Item) {
-  el.classList.toggle("sel", state.selected === it.id || state.picked.has(it.id));
-  set(el, 0, statusIcon(it));
+  el.classList.toggle("sel", selecting ? state.picked.has(it.id) : state.selected === it.id || state.picked.has(it.id));
+  if (selecting) {
+    const label = t("bulk.selectItem", { name: it.filename });
+    const existing = el._c[0].firstElementChild as HTMLInputElement | null;
+    if (existing?.classList.contains("r-check")) {
+      existing.checked = state.picked.has(it.id);
+      if (existing.getAttribute("aria-label") !== label) existing.setAttribute("aria-label", label);
+      el._k[0] = "check";
+    } else {
+      el._k[0] = "check";
+      el._c[0].innerHTML = `<input type="checkbox" class="r-check" aria-label="${esc(label)}"${state.picked.has(it.id) ? " checked" : ""}>`;
+    }
+  } else {
+    set(el, 0, statusIcon(it));
+  }
   const e = ext(it.filename);
   set(el, 1, `<span class="r-name" title="${esc(it.filename)}">${esc(it.filename.replace(/\.[^.]+$/, "") || it.filename)}</span>${e ? `<span class="r-ext">${e}</span>` : ""}${it.status === "error" ? `<span class="r-err">${esc(it.error || "Failed")}</span>` : ""}`);
   set(el, 2, meta(it));
@@ -551,13 +584,15 @@ function renderDelete(reset = true) {
   dlg.onclose = () => {
     if (dlg.returnValue !== "ok") return;
     call("remove", { ids: items.map((i) => i.id), deleteFiles: $("del-files").checked });
-    if (many) state.picked.clear();
+    if (many) state.picked.clear(); else state.picked.delete(items[0].id);
     toast(t(many ? "toast.removedMany" : live ? "toast.cancelled" : "toast.removed", { count: items.length }), "ok");
   };
 }
 let deleteContext: Item[] | null = null;
-// The downloads marked with Ctrl/Shift+click, or just the selected one.
+// The downloads an action applies to. While picking several, exactly the ticked
+// ones on screen (what the bar counts); otherwise the selected one.
 const chosen = (): Item[] => {
+  if (selecting || state.picked.size > 1) return visible().filter((i) => state.picked.has(i.id));
   const ids = new Set(state.picked);
   if (state.selected != null) ids.add(state.selected);
   return state.items.filter((i) => ids.has(i.id));
@@ -663,9 +698,25 @@ $("rows").addEventListener("click", async (e) => {
   await call("remove", { ids, deleteFiles: false });
   toast(t("toast.cleared", { count: ids.length }), "ok");
 });
+$("rows").addEventListener("change", (e) => {
+  const box = target(e).closest<HTMLInputElement>("input.r-check");
+  if (!box || !selecting) return;
+  const r = box.closest<HTMLElement>(".row"), id = r ? Number(r.dataset.id) : NaN;
+  if (!Number.isFinite(id)) return;
+  if (box.checked) state.picked.add(id); else state.picked.delete(id);
+  render();
+});
 $("rows").addEventListener("mousedown", (e) => {
   const r = target(e).closest<HTMLElement>(".row"), it = r ? byId(Number(r.dataset.id)) : undefined;
   if (!it || e.button !== 0) return;
+  if (selecting) {
+    // Let native checkbox clicks drive the change event so mouse and keyboard match.
+    if (target(e).closest("input.r-check")) return;
+    e.preventDefault();
+    if (state.picked.has(it.id)) state.picked.delete(it.id); else state.picked.add(it.id);
+    render();
+    return;
+  }
   if (e.detail === 2) { if (it.status === "completed") act("open", it); else toggle(it); return; }
   // Ctrl/Cmd+click adds or removes one; Shift+click takes everything in between.
   if (e.ctrlKey || e.metaKey) {
@@ -682,8 +733,15 @@ $("rows").addEventListener("mousedown", (e) => {
   state.picked.clear();
   select(it.id, false);
 });
-$("rows").addEventListener("contextmenu", (e) => { const r = target(e).closest<HTMLElement>(".row"); const it = r ? byId(Number(r.dataset.id)) : undefined; if (it && state.picked.size > 1 && state.picked.has(it.id)) { e.preventDefault(); manyMenu(chosen(), e.clientX, e.clientY); } else if (it) { e.preventDefault(); itemMenu(it, e.clientX, e.clientY); } });
-$("list").addEventListener("mousedown", (e) => { if (!target(e).closest<HTMLElement>(".row") && !target(e).closest<HTMLElement>(".ghead") && !target(e).closest<HTMLElement>(".empty") && state.selected != null) { state.selected = null; render(); } });
+$("rows").addEventListener("contextmenu", (e) => {
+  const r = target(e).closest<HTMLElement>(".row"), it = r ? byId(Number(r.dataset.id)) : undefined;
+  if (!it) return;
+  e.preventDefault();
+  const items = chosen();
+  if (items.length > 1 && state.picked.has(it.id)) manyMenu(items, e.clientX, e.clientY);
+  else itemMenu(it, e.clientX, e.clientY);
+});
+$("list").addEventListener("mousedown", (e) => { if (!target(e).closest<HTMLElement>(".row") && !target(e).closest<HTMLElement>(".ghead") && !target(e).closest<HTMLElement>(".empty") && !target(e).closest<HTMLElement>("#bulk-bar") && state.selected != null) { state.selected = null; render(); } });
 $("inspector").addEventListener("click", (e) => {
   const b = target(e).closest<HTMLElement>("[data-ins]");
   if (!b) return;
@@ -697,6 +755,13 @@ $("nav").addEventListener("click", (e) => {
 });
 $("btn-pause-all").onclick = () => pause(visible().filter(isActive).map((i) => i.id));
 $("btn-resume-all").onclick = () => resume(visible().filter((i: Item) => i.status === "paused" || i.status === "error").map((i) => i.id));
+const exitSelect = () => { selecting = false; state.picked.clear(); render(); };
+$("btn-select").onclick = () => { if (selecting) exitSelect(); else { selecting = true; if (state.selected != null) state.picked.add(state.selected); render(); } };
+$("bulk-done").onclick = exitSelect;
+$("bulk-all").onclick = () => { const ids = orderIds(); const all = ids.length && ids.every((id) => state.picked.has(id)); state.picked = all ? new Set() : new Set(ids); render(); };
+$("bulk-pause").onclick = () => pause(chosen().filter(isActive).map((i) => i.id));
+$("bulk-resume").onclick = () => resume(chosen().filter((i) => i.status === "paused" || i.status === "error").map((i) => i.id));
+$("bulk-delete").onclick = () => { const items = chosen(); if (items.length) askDeleteMany(items); };
 $("btn-add").onclick = $("empty-add").onclick = () => openComposer();
 $("btn-palette").onclick = $("btn-search").onclick = () => openPalette();
 $("btn-settings").onclick = () => openSettings();
@@ -721,29 +786,36 @@ $("limit-btn").onclick = (e) => { const r = (e.currentTarget as HTMLElement).get
 document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey, k = e.key;
   if (mod && k.toLowerCase() === "k") { e.preventDefault(); if (!$("dlg-palette").open) openPalette(); return; }
-  if (document.querySelector("dialog[open]") || target(e).matches?.("input")) return;
+  if (document.querySelector("dialog[open]") || target(e).matches?.("input:not(.r-check)")) return;
+  if (target(e).matches?.("input.r-check") && k === " ") return;
   if ($("menu").contains(target(e)) && (k === "Enter" || k === " ")) return;
-  const it = byId(state.selected);
+  const it = selecting ? undefined : byId(state.selected);
   if (mod && k.toLowerCase() === "n") { e.preventDefault(); openComposer(); }
   else if (mod && k === ",") { e.preventDefault(); openSettings(); }
   else if (mod && k.toLowerCase() === "a") { e.preventDefault(); state.picked = new Set(orderIds()); render(); }
   else if (mod) return;
-  else if (k === "ArrowDown" || k === "j") { e.preventDefault(); move(1); }
-  else if (k === "ArrowUp" || k === "k") { e.preventDefault(); move(-1); }
-  else if (k === " ") { e.preventDefault(); toggle(it); }
+  else if ((k === "ArrowDown" || k === "j") && !selecting) { e.preventDefault(); move(1); }
+  else if ((k === "ArrowUp" || k === "k") && !selecting) { e.preventDefault(); move(-1); }
+  else if (k === " ") { if (it) { e.preventDefault(); toggle(it); } }
   else if (k === "Enter" && it) { e.preventDefault(); if (it.status === "completed") act("open", it); else toggle(it); }
-  else if ((k === "Delete" || k === "Backspace") && (it || state.picked.size)) { e.preventDefault(); askDeleteMany(chosen()); }
+  else if ((k === "Delete" || k === "Backspace") && (it || state.picked.size)) { e.preventDefault(); const items = chosen(); if (items.length) askDeleteMany(items); }
   else if (k === "o" && it) act("folder", it);
   else if (k === "c" && it) act("copy", it);
   else if (k === "n") openComposer();
   else if (k === "/") { e.preventDefault(); openPalette(); }
-  else if (k === "Escape") { state.selected = null; state.picked.clear(); render(); }
+  else if (k === "Escape") { selecting = false; state.selected = null; state.picked.clear(); render(); }
 });
 
-const firstUrl = (t: string | null | undefined) => (t || "").split(/\s+/).find((s) => /^(https?:\/\/|magnet:\?)\S+$/i.test(s));
 document.addEventListener("paste", (e) => {
-  if (document.querySelector("dialog[open]") || target(e).matches?.("input")) return;
-  const url = firstUrl(e.clipboardData?.getData("text"));
+  if (document.querySelector("dialog[open]") || target(e).closest?.("input, textarea, select")) return;
+  const text = e.clipboardData?.getData("text") || "";
+  const { urls, expanded } = expandPastedLinks(text);
+  if (urls.length > 1 || (urls.length === 1 && expanded)) {
+    e.preventDefault();
+    openLinkReview(urls);
+    return;
+  }
+  const url = firstUrl(text);
   if (url) openComposer({ url });
 });
 let drag = 0;
@@ -1007,8 +1079,19 @@ $("pl-go").onclick = async () => {
 
 // ---------- find files on a page ----------
 type Found = { url: string; name: string };
-const grab: { all: Found[]; picked: Set<string>; cat: string; q: string; state: "idle" | "loading" | "files" | "none" | "error"; error: string } = { all: [], picked: new Set(), cat: "File", q: "", state: "idle", error: "" };
+const grab: { all: Found[]; picked: Set<string>; cat: string; q: string; state: "idle" | "loading" | "files" | "none" | "error" | "review"; error: string } = { all: [], picked: new Set(), cat: "File", q: "", state: "idle", error: "" };
+let grabRequest = 0;
+let grabSubmitting = false;
+function renderGrabHeader() {
+  const review = grab.state === "review";
+  $("grab-title").textContent = t(review ? "grab.reviewTitle" : "composer.findFiles");
+  $("grab-url").hidden = review;
+}
 function renderGrabState() {
+  if (grab.state === "review") {
+    $("grab-state").textContent = countText("grab.review", grab.all.length);
+    return;
+  }
   const key = grab.state === "loading" ? "grab.loading" : grab.state === "files" ? "grab.files" : grab.state === "none" ? "grab.none" : grab.state === "error" ? "grab.error" : null;
   $("grab-state").textContent = key ? t(key, { count: grab.all.filter((f) => looksLikeFile(f.name)).length, error: grab.error }) : "";
 }
@@ -1038,7 +1121,7 @@ function renderGrabControls() {
     chip.textContent = c === "File" ? t("grab.allFiles") : c === "All" ? t("grab.everyLink") : categoryName(c);
   });
   const n = grab.picked.size;
-  $("grab-go").disabled = !n;
+  $("grab-go").disabled = !n || grabSubmitting;
   $("grab-go").textContent = n ? countText("grab.downloadCount", n) : t("common.download");
   $("grab-all").textContent = t(list.length && list.every((f) => grab.picked.has(f.url)) ? "common.selectNone" : "common.selectAll");
 }
@@ -1046,45 +1129,84 @@ function renderGrab() { renderGrabRows(); renderGrabChips(); renderGrabControls(
 async function loadGrab() {
   const url = $("grab-url").value.trim();
   if (!/^https?:\/\//i.test(url)) return;
+  const req = ++grabRequest;
   grab.state = "loading"; grab.error = ""; renderGrabState();
   try {
-    grab.all = await invoke("grab_page", { url });
+    const found = await invoke("grab_page", { url });
+    if (req !== grabRequest) return;
+    grab.all = found;
     grab.picked.clear();
     grab.state = grab.all.length ? "files" : "none";
     renderGrabState(); renderGrab();
-  } catch (e) { grab.state = "error"; grab.error = String(e); renderGrabState(); }
+  } catch (e) { if (req !== grabRequest) return; grab.state = "error"; grab.error = String(e); renderGrabState(); }
 }
 $("add-grab").onclick = () => {
   const url = $("add-url").value.trim();
   $("dlg-add").close();
+  grabRequest++;
   $("grab-url").value = /^https?:\/\//i.test(url) ? url : "";
-  grab.all = []; grab.picked.clear(); grab.cat = "File"; grab.state = "idle"; grab.error = ""; renderGrabState(); renderGrab();
+  grab.all = []; grab.picked.clear(); grab.cat = "File"; grab.state = "idle"; grab.error = ""; renderGrabHeader(); renderGrabState(); renderGrab();
   $("dlg-grab").showModal();
   $("grab-url").focus();
   if ($("grab-url").value) loadGrab();
 };
 $("grab-x").onclick = () => $("dlg-grab").close();
+$("dlg-grab").addEventListener("close", () => { grabRequest++; });
 $("grab-url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadGrab(); } });
 $("grab-url").addEventListener("paste", () => setTimeout(loadGrab, 50));
 $("grab-chips").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-c]"); if (b) { grab.cat = b.dataset.c!; renderGrabRows(); renderGrabControls(); } });
 $("grab-all").onclick = () => { const list = grabVisible(); const all = list.every((f) => grab.picked.has(f.url)); list.forEach((f) => (all ? grab.picked.delete(f.url) : grab.picked.add(f.url))); renderGrabRows(); renderGrabControls(); };
 $("grab-go").onclick = async () => {
-  const n = await invoke("add_links", { text: [...grab.picked].join("\n") }).catch(() => 0);
-  $("dlg-grab").close();
-  if (state.view !== "all" && state.view !== "active") state.view = "all";
-  toast(countText("toast.adding", n), "dl");
+  if (grabSubmitting || !grab.picked.size) return;
+  grabSubmitting = true;
+  $("grab-go").disabled = true;
+  try {
+    const n = await invoke("add_links", { text: [...grab.picked].join("\n") }).catch(() => 0);
+    $("dlg-grab").close();
+    if (state.view !== "all" && state.view !== "active") state.view = "all";
+    toast(countText("toast.adding", n), "dl");
+  } finally {
+    grabSubmitting = false;
+    renderGrabControls();
+  }
 };
 
-// Several links, or a [01-50] pattern: add them all at once.
-$("add-url").addEventListener("paste", async (e) => {
+function openLinkReview(urls: string[]) {
+  if ($("dlg-add").open) $("dlg-add").close();
+  grabRequest++;
+  $("grab-url").value = "";
+  grab.all = urls.map((url) => ({ url, name: urlDisplayName(url) }));
+  grab.picked = new Set(urls);
+  grab.cat = "All";
+  grab.q = "";
+  grab.state = "review";
+  grab.error = "";
+  renderGrabHeader();
+  renderGrabState();
+  renderGrab();
+  if (!$("dlg-grab").open) $("dlg-grab").showModal();
+  $("grab-go").focus();
+}
+
+// Several links, or a [01-50] pattern: review them first before downloading.
+$("add-url").addEventListener("paste", (e) => {
   const text = e.clipboardData?.getData("text") || "";
-  if (!/\s/.test(text.trim()) && !/\[\d+-\d+\]/.test(text)) return;
-  e.preventDefault();
-  const n = await invoke("add_links", { text }).catch(() => 0);
-  if (!n) return toast(t("toast.pasteNoLinks"), "err");
-  $("dlg-add").close();
-  if (state.view !== "all" && state.view !== "active") state.view = "all";
-  toast(countText("toast.adding", n), "dl");
+  const { urls, expanded } = expandPastedLinks(text);
+  if (urls.length > 1 || (urls.length === 1 && expanded)) {
+    e.preventDefault();
+    openLinkReview(urls);
+    return;
+  }
+  if (urls.length === 1 && /\s/.test(text.trim())) {
+    e.preventDefault();
+    $("add-url").value = urls[0];
+    probe();
+    return;
+  }
+  if (!urls.length && (/\s/.test(text.trim()) || /\[\d+-\d+\]/.test(text))) {
+    e.preventDefault();
+    toast(t("toast.pasteNoLinks"), "err");
+  }
 });
 $("add-url").addEventListener("input", () => { clearTimeout(add.timer); add.timer = window.setTimeout(probe, 400); });
 $("add-chips").addEventListener("click", async (e) => {
@@ -1425,7 +1547,7 @@ $("set-ai").onclick = () => showAi();
 $("dlg-ai").addEventListener("close", () => { aiRequest += 1; });
 $("dlg-settings").addEventListener("close", () => { settingsRequest += 1; phoneRequest += 1; aiRequest += 1; });
 $("set-browse").onclick = async () => { const d = await call("pick_folder", { start: setDir || null }); if (d) { setDir = d; $("set-dir").textContent = d; } };
-$("set-cancel").onclick = () => { restoreTheme(); $("dlg-settings").close(); };
+$("set-cancel").onclick = $("set-x").onclick = () => { restoreTheme(); $("dlg-settings").close(); };
 async function saveSettings(s: Settings) {
   await call("set_settings", { settings: s });
   // The backend tidies some values (categories), so keep its copy.

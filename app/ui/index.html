@@ -31,9 +31,10 @@
       <header class="header" data-tauri-drag-region>
         <div class="h-title" data-tauri-drag-region><span class="h-icon" id="h-icon"></span><span id="h-name">All downloads</span><span class="h-count" id="h-count"></span></div>
         <div class="h-actions">
-          <button class="ghost-btn" id="btn-pause-all"><i data-icon="pause"></i><span data-i18n="action.pauseAll">Pause all</span></button>
-          <button class="ghost-btn" id="btn-resume-all"><i data-icon="play"></i><span data-i18n="action.resumeAll">Resume all</span></button>
-          <button class="search-btn" id="btn-search"><i data-icon="search"></i><span data-i18n="action.search">Search</span><kbd>Ctrl K</kbd></button>
+          <button class="ghost-btn" id="btn-pause-all" data-i18n-title="action.pauseAll" title="Pause all" data-i18n-aria-label="action.pauseAll" aria-label="Pause all"><i data-icon="pause"></i><span data-i18n="action.pauseAll">Pause all</span></button>
+          <button class="ghost-btn" id="btn-resume-all" data-i18n-title="action.resumeAll" title="Resume all" data-i18n-aria-label="action.resumeAll" aria-label="Resume all"><i data-icon="play"></i><span data-i18n="action.resumeAll">Resume all</span></button>
+          <button class="ghost-btn" id="btn-select" data-i18n-title="action.selectHint" title="Select multiple downloads">Select</button>
+          <button class="search-btn" id="btn-search" data-i18n-title="action.searchHint" title="Search (Ctrl K)" data-i18n-aria-label="action.search" aria-label="Search"><i data-icon="search"></i><span data-i18n="action.search">Search</span><kbd>Ctrl K</kbd></button>
           <span class="win-ctrls" id="win-ctrls">
             <button id="w-min" data-i18n-title="window.minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg></button>
             <button id="w-max" data-i18n-title="window.maximize" title="Maximize"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.2" /></svg></button>
@@ -45,6 +46,15 @@
         <div class="list" id="list">
           <div class="onboard" id="update" hidden></div>
           <div class="onboard" id="onboard" hidden></div>
+          <div class="bulk-bar" id="bulk-bar" hidden>
+            <span id="bulk-count">0 selected</span>
+            <button type="button" class="link-btn" id="bulk-all" data-i18n="common.selectAll">Select all</button>
+            <span class="grow"></span>
+            <button type="button" class="btn sm" id="bulk-pause" data-i18n="action.pause">Pause</button>
+            <button type="button" class="btn sm" id="bulk-resume" data-i18n="action.resume">Resume</button>
+            <button type="button" class="btn sm danger" id="bulk-delete" data-i18n="action.delete">Delete</button>
+            <button type="button" class="btn sm" id="bulk-done" data-i18n="action.done">Done</button>
+          </div>
           <div id="rows"></div>
           <div class="empty" id="empty" hidden>
             <div class="empty-icon"><i data-icon="download"></i></div>
@@ -103,7 +113,7 @@
   <dialog id="dlg-grab" class="modal composer grab">
     <form method="dialog" id="form-grab">
       <div class="comp-top">
-        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur" data-i18n="composer.findFiles">Find files on a page</span>
+        <span class="crumb"><img src="logo.svg" alt="" width="14" height="14">SwiftDL</span><i data-icon="chevron" class="crumb-sep"></i><span class="crumb-cur" id="grab-title" data-i18n="composer.findFiles">Find files on a page</span>
         <span class="grow"></span>
         <button type="button" class="sq-btn" id="grab-x" data-i18n-title="common.closeEsc" title="Close (Esc)"><i data-icon="x"></i></button>
       </div>
@@ -146,6 +156,7 @@
         <button type="button" data-tab="about"><i data-icon="info"></i><span data-i18n="settings.about">About</span></button>
       </nav>
       <div class="set-main">
+        <button type="button" class="sq-btn set-close" id="set-x" data-i18n-title="common.closeEsc" title="Close (Esc)" data-i18n-aria-label="settings.close" aria-label="Close settings"><i data-icon="x"></i></button>
         <section data-panel="general">
           <h2 data-i18n="settings.general">General</h2>
           <div class="set-group">
