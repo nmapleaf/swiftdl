@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-27
+
 ### Added
 - **Select** button: tick several downloads and pause, resume or delete them together.
 - Pasting several links, or a `[01-50]` pattern, shows them for review before downloading. FTP and magnet links work here too.
