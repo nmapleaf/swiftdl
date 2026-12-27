@@ -86,8 +86,24 @@ pub fn open<R: tauri::Runtime>(
     query: &str,
     title: &str,
 ) -> tauri::Result<()> {
+    open_with_callback(app, label, query, title, |_| {})
+}
+
+/// Like [`open`], but runs `on_done(ok)` once the background build finishes
+/// (or immediately if the window already exists).
+pub fn open_with_callback<R: tauri::Runtime, F>(
+    app: &AppHandle<R>,
+    label: &str,
+    query: &str,
+    title: &str,
+    on_done: F,
+) -> tauri::Result<()>
+where
+    F: FnOnce(bool) + Send + 'static,
+{
     if let Some(w) = app.get_webview_window(label) {
         bring_to_front(&w);
+        on_done(true);
         return Ok(());
     }
     let (app, label, query, title) = (
@@ -107,7 +123,7 @@ pub fn open<R: tauri::Runtime>(
         .title(&title)
         // Tall enough for the New download window with every row (it has
         // grown since 0.4.0); the page then shrinks it to what it shows.
-        .inner_size(WINDOW_WIDTH, 470.0)
+        .inner_size(WINDOW_WIDTH, 560.0)
         .resizable(false)
         .maximizable(false)
         .decorations(false)
@@ -118,8 +134,14 @@ pub fn open<R: tauri::Runtime>(
         .always_on_top(true)
         .build();
         match built {
-            Ok(w) => bring_to_front(&w),
-            Err(e) => crate::log::line(&format!("could not open window {label}: {e:#}")),
+            Ok(w) => {
+                bring_to_front(&w);
+                on_done(true);
+            }
+            Err(e) => {
+                crate::log::line(&format!("could not open window {label}: {e:#}"));
+                on_done(false);
+            }
         }
     });
     Ok(())

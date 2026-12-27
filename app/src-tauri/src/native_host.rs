@@ -64,11 +64,11 @@ fn handle(msg: &[u8]) -> Value {
             // reaches an app running as administrator, which handing the
             // download to a new process can't (#16).
             None if via_local_api(&v) => json!({ "ok": true }),
-            None => reply(launch_app(&["--add", &URL_SAFE_NO_PAD.encode(msg)])),
+            None => reply(hand_off("--add-file", msg)),
         },
         Some("show") => reply(launch_app(&[])),
         // The quality menu opened on a video: start looking it up now.
-        Some("prepare") if v["url"].is_string() => reply(launch_app(&["--prepare", &URL_SAFE_NO_PAD.encode(msg)])),
+        Some("prepare") if v["url"].is_string() => reply(hand_off("--prepare-file", msg)),
         _ => json!({ "ok": false, "error": "unknown message" }),
     }
 }
@@ -318,18 +318,228 @@ mod process_tree {
     }
 }
 
-/// Pulls the `--prepare <payload>` the host passed on, if any.
+const HANDOFF_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Hands a download to the app through a file in the data folder, passing
+/// only its path on the command line. The message itself (cookies included)
+/// used to ride in the argument, base64-encoded, but a single argument is
+/// capped at 128 KiB on Linux: a site with large cookies, YouTube included,
+/// made the launch fail with "Argument list too long" (#42). The file also
+/// survives the single-instance hand-off, which forwards arguments only.
+fn hand_off(flag: &str, msg: &[u8]) -> io::Result<()> {
+    let path = write_handoff(&handoff_dir(), msg)?;
+    let result = launch_app(&[flag, &path.to_string_lossy()]);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    result
+}
+
+fn handoff_dir() -> std::path::PathBuf {
+    crate::browser::data_dir().join("handoff")
+}
+
+/// Removes abandoned hand-off files left behind if a launched process crashed
+/// or could not reach the running instance before reading them.
+fn prune_stale_handoffs(
+    dir: &std::path::Path,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        if now.duration_since(modified).is_ok_and(|age| age >= max_age) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn write_handoff(dir: &std::path::Path, msg: &[u8]) -> io::Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        // Ensure pre-existing folders are locked down to the current user too.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)?;
+
+    prune_stale_handoffs(dir, std::time::SystemTime::now(), HANDOFF_TTL);
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = dir.join(format!(
+        "{}-{stamp}-{}.json",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The message carries the site's cookies: create the file 0600 atomically.
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&path)?;
+    if let Err(e) = file.write_all(msg).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Reads a hand-off file the host wrote and deletes it. Only files directly
+/// inside the hand-off folder are accepted, so an argument can never point
+/// the app at (or delete) some other file.
+fn read_handoff(dir: &std::path::Path, path: &std::path::Path) -> Option<Vec<u8>> {
+    let dir = dir.canonicalize().ok()?;
+    let path = path.canonicalize().ok()?;
+    if path.parent() != Some(dir.as_path()) {
+        return None;
+    }
+    let raw = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    Some(raw)
+}
+
+/// Pulls the download the host passed on with `--prepare-file <path>`
+/// (or the older `--prepare <payload>`), if any.
 pub fn parse_prepare_arg(args: &[String]) -> Option<crate::manager::Incoming> {
-    let i = args.iter().position(|a| a == "--prepare")?;
+    parse_handoff_arg_in(&handoff_dir(), args, "--prepare-file", "--prepare")
+}
+
+/// Pulls the download the host passed on with `--add-file <path>`
+/// (or the older `--add <payload>`), if any.
+pub fn parse_add_arg(args: &[String]) -> Option<crate::manager::Incoming> {
+    parse_handoff_arg_in(&handoff_dir(), args, "--add-file", "--add")
+}
+
+fn parse_handoff_arg_in(
+    dir: &std::path::Path,
+    args: &[String],
+    file_flag: &str,
+    payload_flag: &str,
+) -> Option<crate::manager::Incoming> {
+    if let Some(i) = args.iter().position(|a| a == file_flag) {
+        let raw = read_handoff(dir, std::path::Path::new(args.get(i + 1)?))?;
+        return serde_json::from_slice(&raw).ok();
+    }
+    let i = args.iter().position(|a| a == payload_flag)?;
     let raw = URL_SAFE_NO_PAD.decode(args.get(i + 1)?).ok()?;
     serde_json::from_slice(&raw).ok()
 }
 
-/// Pulls the `--add <payload>` the host passed on, if any.
-pub fn parse_add_arg(args: &[String]) -> Option<crate::manager::Incoming> {
-    let i = args.iter().position(|a| a == "--add")?;
-    let raw = URL_SAFE_NO_PAD.decode(args.get(i + 1)?).ok()?;
-    serde_json::from_slice(&raw).ok()
+#[cfg(test)]
+mod handoff_tests {
+    use super::{parse_handoff_arg_in, prune_stale_handoffs, read_handoff, write_handoff};
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use std::time::{Duration, SystemTime};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("swiftdl-handoff-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_large_message_round_trips_through_the_handoff_file() {
+        let dir = temp_dir("roundtrip");
+        // Bigger than Linux's 128 KiB cap on a single argument, even before
+        // base64: this is the size that used to fail with os error 7.
+        let msg = serde_json::json!({ "type": "download", "url": "https://www.youtube.com/watch?v=abc", "cookies": "x".repeat(200 * 1024) });
+        let path = write_handoff(&dir, msg.to_string().as_bytes()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let raw = read_handoff(&dir, &path).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&raw).unwrap(), msg);
+        assert!(!path.exists(), "the file is deleted once read");
+        // A path outside the hand-off folder is neither read nor deleted.
+        let outside = std::env::temp_dir().join(format!(
+            "swiftdl-handoff-outside-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&outside, b"{}").unwrap();
+        assert_eq!(read_handoff(&dir, &outside), None);
+        assert!(outside.exists());
+        // A nested subfolder file is also rejected.
+        let nested_dir = dir.join("sub");
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        let nested_file = nested_dir.join("msg.json");
+        std::fs::write(&nested_file, b"{}").unwrap();
+        assert_eq!(read_handoff(&dir, &nested_file), None);
+        assert!(nested_file.exists());
+        // A symlink inside handoff pointing outside must not be read or deleted.
+        #[cfg(unix)]
+        {
+            let link = dir.join("escape.json");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert_eq!(read_handoff(&dir, &link), None);
+            assert!(outside.exists());
+        }
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prunes_stale_handoff_files_and_keeps_fresh_ones() {
+        let dir = temp_dir("prune");
+        let stale = write_handoff(&dir, br#"{"url":"https://a/1"}"#).unwrap();
+        let note = dir.join("keep.txt");
+        std::fs::write(&note, b"not json").unwrap();
+        // Pretend now is 10 minutes ahead so stale json exceeds 5m TTL.
+        prune_stale_handoffs(&dir, SystemTime::now() + Duration::from_secs(600), Duration::from_secs(300));
+        assert!(!stale.exists(), "expired handoff json is cleaned up");
+        assert!(note.exists(), "non-json files are untouched");
+        let fresh = write_handoff(&dir, br#"{"url":"https://a/2"}"#).unwrap();
+        prune_stale_handoffs(&dir, SystemTime::now(), Duration::from_secs(300));
+        assert!(fresh.exists(), "fresh handoff json stays until consumed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_new_file_flags_and_legacy_inline_payloads() {
+        let dir = temp_dir("parse");
+        let payload = serde_json::json!({ "url": "https://example.com/a.zip" }).to_string();
+        let path = write_handoff(&dir, payload.as_bytes()).unwrap();
+        let file_args = vec![
+            "swiftdl".into(),
+            "--add-file".into(),
+            path.to_string_lossy().into_owned(),
+        ];
+        let parsed = parse_handoff_arg_in(&dir, &file_args, "--add-file", "--add").unwrap();
+        assert_eq!(parsed.url, "https://example.com/a.zip");
+        assert!(!path.exists());
+
+        let encoded = URL_SAFE_NO_PAD.encode(payload.as_bytes());
+        let legacy_args = vec!["swiftdl".into(), "--prepare".into(), encoded];
+        let legacy = parse_handoff_arg_in(&dir, &legacy_args, "--prepare-file", "--prepare").unwrap();
+        assert_eq!(legacy.url, "https://example.com/a.zip");
+
+        assert!(parse_handoff_arg_in(&dir, &["swiftdl".into(), "--add-file".into()], "--add-file", "--add").is_none());
+        assert!(parse_handoff_arg_in(&dir, &["swiftdl".into(), "--add".into()], "--add-file", "--add").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

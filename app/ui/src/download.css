@@ -20,7 +20,7 @@ body.dlw { overflow: hidden; --win-edge: rgba(0, 0, 0, .1); }
 .w-btn:hover { background: var(--btn-hover); color: var(--text); }
 .w-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
 
-#view { padding: 2px 22px 20px; }
+#view { min-height: 0; max-height: calc(100dvh - 68px); overflow-y: auto; padding: 2px 22px 20px; }
 
 /* header */
 .d-head { display: flex; align-items: center; gap: 12px; }

@@ -12,7 +12,7 @@ use suppaftp::{FtpStream, types::FileType};
 use swiftdl_engine::{CancellationToken, Outcome, Progress};
 
 pub fn is_ftp(url: &str) -> bool {
-    url.len() > 6 && url[..6].eq_ignore_ascii_case("ftp://")
+    url.len() > 6 && url.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("ftp://"))
 }
 
 struct Target {
@@ -39,6 +39,17 @@ fn parse(url: &str) -> Result<Target> {
         path,
         name,
     })
+}
+
+/// The file name in an ftp:// address, safe to save under.
+pub fn file_name(url: &str) -> Option<String> {
+    let name = parse(url).ok()?.name;
+    let name: String = name
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let name = name.trim().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 fn connect(t: &Target) -> Result<FtpStream> {
@@ -126,12 +137,19 @@ mod tests {
     #[test]
     fn reads_addresses() {
         assert!(is_ftp("ftp://x/y") && is_ftp("FTP://x/y") && !is_ftp("https://x/y"));
+        assert!(!is_ftp("a中文://x") && !is_ftp("a\u{e9}\u{e9}\u{e9}"));
         let t = parse("ftp://bob:p%40ss@files.example.com:2121/pub/My%20File.zip").unwrap();
         assert_eq!((t.addr.as_str(), t.user.as_str(), t.pass.as_str()), ("files.example.com:2121", "bob", "p@ss"));
         assert_eq!((t.path.as_str(), t.name.as_str()), ("/pub/My File.zip", "My File.zip"));
         let a = parse("ftp://files.example.com/a.iso").unwrap();
         assert_eq!((a.addr.as_str(), a.user.as_str()), ("files.example.com:21", "anonymous"));
         assert!(parse("ftp://files.example.com/").is_err(), "a folder isn't a file");
+        assert_eq!(file_name("ftp://files.example.com/pub/My%20File.zip").as_deref(), Some("My File.zip"));
+        assert_eq!(file_name("ftp://files.example.com/..%5Cevil.exe").as_deref(), Some(".._evil.exe"));
+        assert_eq!(file_name("ftp://files.example.com/pub/foo.%20.").as_deref(), Some("foo"));
+        assert_eq!(file_name("ftp://files.example.com/pub/%2e%2e"), None);
+        assert_eq!(file_name("ftp://files.example.com/pub/..%20"), None);
+        assert_eq!(file_name("ftp://files.example.com/"), None);
     }
 
     /// `SWIFTDL_FTP_URL=ftp://... SWIFTDL_FTP_OUT=... cargo test live_ftp -- --ignored --nocapture`

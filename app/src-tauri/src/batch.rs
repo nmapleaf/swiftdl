@@ -16,16 +16,31 @@ fn pattern(token: &str) -> Option<Vec<String>> {
     Some((lo..=hi).map(|n| format!("{}{n:0width$}{}", &token[..open], &token[close + 1..])).collect())
 }
 
-/// Every http(s) link in `text`, patterns expanded, at most 500.
+/// The token if it is a link SwiftDL can download, its scheme in lower case.
+fn link(token: &str) -> Option<String> {
+    ["http://", "https://", "ftp://", "magnet:?"]
+        .iter()
+        .find_map(|scheme| {
+            let head = token.get(..scheme.len())?;
+            (head.eq_ignore_ascii_case(scheme) && token.len() > scheme.len())
+                .then(|| format!("{scheme}{}", &token[scheme.len()..]))
+        })
+}
+
+/// Every web, ftp and magnet link in `text`, patterns expanded, at most 500.
 pub fn expand_links(text: &str) -> Vec<String> {
     let mut out = vec![];
     for token in text.split_whitespace() {
-        if !(token.starts_with("http://") || token.starts_with("https://")) {
-            continue;
-        }
-        match pattern(token) {
+        let Some(token) = link(token) else { continue };
+        // Brackets in a magnet link are part of its name, not a pattern.
+        let expanded = if token.starts_with("magnet:") {
+            None
+        } else {
+            pattern(&token)
+        };
+        match expanded {
             Some(list) => out.extend(list),
-            None => out.push(token.to_string()),
+            None => out.push(token),
         }
         if out.len() >= MAX_LINKS {
             out.truncate(MAX_LINKS);
@@ -47,5 +62,26 @@ mod tests {
         assert_eq!(expand_links("http://[::1]/file").len(), 1);
         assert_eq!(expand_links("https://x/a[1-9999].zip").len(), 1); // too many: left as typed
         assert!(expand_links("no links here").is_empty());
+    }
+
+    #[test]
+    fn keeps_ftp_and_magnet_links() {
+        let magnet = "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Show[01-12]";
+        assert_eq!(
+            expand_links(&format!("https://a/1 ftp://b/2.iso {magnet}")),
+            ["https://a/1", "ftp://b/2.iso", magnet]
+        );
+        assert_eq!(
+            expand_links("ftp://b/p[1-2].iso"),
+            ["ftp://b/p1.iso", "ftp://b/p2.iso"]
+        );
+        assert_eq!(
+            expand_links("HTTPS://a/1 Magnet:?xt=x"),
+            ["https://a/1", "magnet:?xt=x"]
+        );
+        assert!(
+            expand_links("file:///etc/passwd javascript:alert(1) ftp:// \u{e9}\u{e9}\u{e9}\u{e9}")
+                .is_empty()
+        );
     }
 }

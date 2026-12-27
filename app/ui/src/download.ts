@@ -5,15 +5,15 @@
 
 import "./styles.css";
 import "./download.css";
-import { invoke, listen, currentWindow, LogicalSize, $ } from "./api";
+import { invoke, listen, currentWindow, logicalSize, $ } from "./api";
 import type { Item, Incoming, Header, MediaInfo, TorrentInfo, AddRequest, ProbeInfo, Settings, Quality } from "./api";
 import { icon, CATS, catOf, catDir, bytes, speed, dur, esc, host, catInfo, segBar } from "./util";
 import { normalizeLanguage, translate, messages, type MessageKey } from "./i18n";
+import { safeName, safeFileName } from "./links";
 
 let language = normalizeLanguage(null);
 const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(language, key, values);
 const categoryName = (name: string) => `category.${name}` in messages.en ? t(`category.${name}` as MessageKey) : name;
-const win = currentWindow();
 
 const glyph = (cat: string, _name = "") => `<span class="glyph">${icon(catInfo(cat).icon)}</span>`;
 // Download windows show the full date for anything older than an hour.
@@ -32,21 +32,27 @@ let confirmationError = "";
 let torrentSelected: number[] = [];
 
 // The window grows and shrinks to fit what it shows.
-const fit = () => {
-  if (!win || !LogicalSize) return;
-  // The card plus the 16px transparent margin on each side (for its shadow).
-  const root = $("root");
-  const h = Math.ceil(Math.max(root.getBoundingClientRect().height, root.scrollHeight)) + 32;
-  // A resize that fails (or lands before the layout settles) must not leave the buttons cut off.
-  Promise.resolve(win.setSize(new LogicalSize(552, Math.min(780, h)))).catch(() => setTimeout(fit, 400));
+let lastFittedHeight = 0;
+const fit = (force = false) => {
+  const win = currentWindow(), Size = logicalSize();
+  if (!win || !Size) return;
+  const bar = document.querySelector<HTMLElement>(".w-bar");
+  const measured = Math.ceil(view.scrollHeight + (bar?.offsetHeight || 0) + 32);
+  const available = typeof screen?.availHeight === "number" && screen.availHeight > 0 ? screen.availHeight - 32 : 780;
+  const height = Math.min(780, Math.max(240, available), measured);
+  if (!force && height === lastFittedHeight) return;
+  lastFittedHeight = height;
+  Promise.resolve(win.setSize(new Size(552, height))).catch(() => { lastFittedHeight = 0; setTimeout(() => fit(true), 400); });
 };
-new ResizeObserver(fit).observe($("root"));
+const resizeObserver = new ResizeObserver(() => fit());
+resizeObserver.observe($("root"));
+resizeObserver.observe(view);
 // Again once the page and fonts have settled; some screens report their size late.
-window.addEventListener("load", () => [100, 400, 1200].forEach((t) => setTimeout(fit, t)));
-const setTitle = (t: string) => { $("w-title").textContent = t; document.title = t; win?.setTitle(t); };
+window.addEventListener("load", () => [100, 400, 1200].forEach((t) => setTimeout(() => fit(true), t)));
+const setTitle = (t: string) => { $("w-title").textContent = t; document.title = t; currentWindow()?.setTitle(t); };
 
-$("w-min").onclick = () => win?.minimize();
-$("w-close").onclick = () => (win ? win.close() : window.close());
+$("w-min").onclick = () => currentWindow()?.minimize();
+$("w-close").onclick = () => (currentWindow() ? currentWindow()!.close() : window.close());
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("w-close").click(); });
 document.addEventListener("contextmenu", (e) => { if (!(e.target as HTMLElement & HTMLInputElement).closest<HTMLElement>("input")) e.preventDefault(); });
 
@@ -90,6 +96,7 @@ function setLanguage(next?: string | null) {
   refreshConfirmation();
   if (current) { layout = ""; render(); }
   else if (params.has("confirm") && $("w-title").textContent) setTitle(t("download.title"));
+  fit();
 }
 
 function refreshConfirmation() {
@@ -137,6 +144,7 @@ async function addDownload(req: AddRequest): Promise<number | null> {
     return await invoke("add_download", { req });
   } catch (e) {
     view.querySelector<HTMLElement>(".d-foot")?.insertAdjacentHTML("beforebegin", `<p class="err add-err">${esc(t("download.addError", { error: String(e) }))}</p>`);
+    fit(true);
     return null;
   }
 }
@@ -146,7 +154,7 @@ async function confirmView(token: number) {
   await ready;
   setTitle(t("download.title"));
   const inc = await invoke("confirm_info", { token });
-  if (!inc) { view.innerHTML = `<p class="muted">${esc(t("download.unavailable"))}</p>`; return; }
+  if (!inc) { view.innerHTML = `<p class="muted">${esc(t("download.unavailable"))}</p>`; fit(); return; }
   const { settings } = await invoke("get_state");
   const headers: Header[] = [];
   if (inc.cookies) headers.push(["Cookie", inc.cookies]);
@@ -177,9 +185,10 @@ async function confirmView(token: number) {
       <button class="btn" id="c-cancel" data-i18n="action.cancel">${esc(t("action.cancel"))}</button>
       <button class="btn primary" id="c-start" disabled data-i18n="action.start">${esc(t("action.start"))}</button>
     </div>`;
+  fit();
   const setDir = (d: string) => { dir = d; $("c-dir").textContent = d; $("c-dir").title = d; };
   setDir(dir);
-  $("c-start").focus();
+  $("c-start").focus({ preventScroll: true });
 
   try {
     info = await invoke("probe_url", { url: inc.url, headers });
@@ -190,6 +199,7 @@ async function confirmView(token: number) {
     $("c-tile").innerHTML = glyph(info.category, $("c-name").value);
     setDir(info.dir);
     $("c-size").innerHTML = `<span>${info.size != null ? bytes(info.size) : t("download.unknownSize")}</span><span class="muted">${info.resumable ? t("download.resumable", { count: settings.connections }) : t("download.noResume")}</span>`;
+    fit();
     $("c-start").disabled = false;
   } catch (e) {
     confirmationError = String(e);
@@ -204,6 +214,7 @@ async function confirmView(token: number) {
     $("c-tile").innerHTML = glyph(category, fallback);
     setDir(dirFor(category));
     $("c-size").innerHTML = `<span>${t("download.unknownSize")}</span><span class="err">${esc(t("download.reachFile", { error: String(e) }))}</span>`;
+    fit();
     $("c-start").disabled = false;
   }
   styledSelect($("c-cat") as HTMLSelectElement);
@@ -216,10 +227,10 @@ async function confirmView(token: number) {
     const filename = $("c-name").value.trim();
     if (!filename) return;
     const sum = $("c-sum").value.trim().toLowerCase();
-    if (sum && !/^[a-f0-9]{64}$/.test(sum)) { $("c-sum").classList.add("bad"); $("c-sum").title = t("download.invalidChecksum"); $("c-sum").focus(); return; }
+    if (sum && !/^[a-f0-9]{64}$/.test(sum)) { $("c-sum").classList.add("bad"); $("c-sum").title = t("download.invalidChecksum"); $("c-sum").focus({ preventScroll: true }); return; }
     const mirrors = $("c-mirrors").value.split(/[\s,]+/).filter(Boolean);
-    if (mirrors.some((m) => !/^https?:\/\/\S+$/i.test(m))) { $("c-mirrors").classList.add("bad"); $("c-mirrors").title = t("download.invalidMirrors"); $("c-mirrors").focus(); return; }
-    const id = await addDownload({ url: inc.url, filename, dir, headers, start, window: win?.label, checksum: sum || null, mirrors });
+    if (mirrors.some((m) => !/^https?:\/\/\S+$/i.test(m))) { $("c-mirrors").classList.add("bad"); $("c-mirrors").title = t("download.invalidMirrors"); $("c-mirrors").focus({ preventScroll: true }); return; }
+    const id = await addDownload({ url: inc.url, filename, dir, headers, start, window: currentWindow()?.label, checksum: sum || null, mirrors });
     if (id == null) return;
     invoke("forget_confirm", { token });
     if (!start) { $("w-close").click(); return; }
@@ -234,7 +245,6 @@ async function confirmView(token: number) {
 // ---------- New download from a video site (YouTube and others) ----------
 // These go through yt-dlp: the page is probed for its qualities, and the
 // chosen one becomes the download's format.
-const safeName = (s: string, fallback = "video") => s.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "").slice(0, 150) || fallback;
 async function mediaView(token: number, inc: Incoming, settings: Settings, headers: Header[]) {
   activeWindow = "media";
   confirmationError = "";
@@ -256,6 +266,7 @@ async function mediaView(token: number, inc: Incoming, settings: Settings, heade
       <button class="btn" id="c-cancel" data-i18n="action.cancel">${esc(t("action.cancel"))}</button>
       <button class="btn primary" id="c-start" disabled data-i18n="action.start">${esc(t("action.start"))}</button>
     </div>`;
+  fit();
   const setDir = (d: string) => { dir = d; $("c-dir").textContent = d; $("c-dir").title = d; };
   setDir(dirFor("Video"));
   // Say what is actually happening, with the seconds so far: fetching the
@@ -300,20 +311,22 @@ async function mediaView(token: number, inc: Incoming, settings: Settings, heade
     styledSelect($("c-qs") as HTMLSelectElement);
     applyQuality();
     $("c-start").disabled = $("c-later").disabled = false;
-    $("c-start").focus();
+    fit();
+    $("c-start").focus({ preventScroll: true });
   } catch (e) {
     $("c-name").value = "";
     $("c-q").innerHTML = `<span class="err">${esc(String(e))}</span>`;
+    fit();
   } finally {
     clearInterval(status);
   }
   $("c-browse").onclick = async () => { const d = await invoke("pick_folder", { start: dir }); if (d) { setDir(d); dirTouched = true; } };
   $("c-cancel").onclick = () => { invoke("forget_confirm", { token }); $("w-close").click(); };
   const add = async (start: boolean) => {
-    const filename = safeName($("c-name").value);
-    if (!filename || !info) return;
+    if (!info) return;
     const q = quality();
-    const id = await addDownload({ url: inc.url, filename, dir, headers, start, window: win?.label, format: q.format, size: q.size ?? null });
+    const filename = safeFileName($("c-name").value, q.ext);
+    const id = await addDownload({ url: inc.url, filename, dir, headers, start, window: currentWindow()?.label, format: q.format, size: q.size ?? null });
     if (id == null) return;
     invoke("forget_confirm", { token });
     if (!start) { $("w-close").click(); return; }
@@ -347,6 +360,7 @@ async function torrentView(token: number, inc: Incoming, settings: Settings, hea
       <button class="btn" id="c-cancel" data-i18n="action.cancel">${esc(t("action.cancel"))}</button>
       <button class="btn primary" id="c-start" disabled data-i18n="action.start">${esc(t("action.start"))}</button>
     </div>`;
+  fit();
   const setDir = (d: string) => { dir = d; $("c-dir").textContent = d; $("c-dir").title = d; };
   setDir(dir);
   const chosen = (): number[] => [...view.querySelectorAll<HTMLInputElement>(".t-file input[data-i]:checked")].map((c) => Number(c.dataset.i));
@@ -369,9 +383,11 @@ async function torrentView(token: number, inc: Incoming, settings: Settings, hea
       update();
     });
     update();
-    $("c-start").focus();
+    fit();
+    $("c-start").focus({ preventScroll: true });
   } catch (e) {
     $("t-files").innerHTML = `<div class="t-wait"><span class="err">${esc(String(e))}</span></div>`;
+    fit();
   }
   $("c-browse").onclick = async () => { const d = await invoke("pick_folder", { start: dir }); if (d) setDir(d); };
   $("c-cancel").onclick = () => { invoke("forget_confirm", { token }); $("w-close").click(); };
@@ -381,7 +397,7 @@ async function torrentView(token: number, inc: Incoming, settings: Settings, hea
     if (!sel.length) return;
     const files = sel.length === info.files.length ? [] : sel;
     const size = sel.reduce((a, i) => a + info!.files[i].size, 0);
-    const id = await addDownload({ url: inc.url, filename: info.name, dir, headers, start, window: win?.label, size, torrentFiles: files });
+    const id = await addDownload({ url: inc.url, filename: info.name, dir, headers, start, window: currentWindow()?.label, size, torrentFiles: files });
     if (id == null) return;
     invoke("forget_confirm", { token });
     if (!start) { $("w-close").click(); return; }
@@ -444,6 +460,7 @@ function render() {
         ${!media && (state === "run" || state === "paused") ? `<button class="ghost-btn" data-a="details">${icon(showDetails ? "chevUp" : "chevDown")}${esc(t(showDetails ? "progress.hideDetails" : "progress.showDetails"))}</button>` : ""}
         <span class="grow"></span>${buttons}
       </div>`;
+    fit();
   }
 
   const dir = it.path.replace(/[\\/][^\\/]*$/, "");

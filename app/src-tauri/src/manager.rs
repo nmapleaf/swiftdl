@@ -186,6 +186,8 @@ struct Inner {
     next_confirm: u64,
     /// Download id -> label of the window showing its progress.
     windows: HashMap<u64, String>,
+    /// Labels currently being constructed asynchronously by `windows::open_with_callback`.
+    opening_windows: HashSet<String>,
     next_id: u64,
     dirty: bool,
 }
@@ -241,6 +243,7 @@ impl<R: Runtime> DownloadManager<R> {
                 confirms: HashMap::new(),
                 next_confirm: 1,
                 windows: HashMap::new(),
+                opening_windows: HashSet::new(),
                 next_id,
                 dirty: false,
             }),
@@ -662,10 +665,15 @@ impl<R: Runtime> DownloadManager<R> {
                 return;
             }
             let headers = inc.headers();
-            let probed = swiftdl_engine::probe(&this.client, &inc.url, &to_header_map(&headers))
-                .await
-                .ok()
-                .map(|r| r.filename);
+            // The engine only speaks http(s); an ftp:// address names its file itself.
+            let probed = if crate::ftp::is_ftp(&inc.url) {
+                crate::ftp::file_name(&inc.url)
+            } else {
+                swiftdl_engine::probe(&this.client, &inc.url, &to_header_map(&headers))
+                    .await
+                    .ok()
+                    .map(|r| r.filename)
+            };
             let filename = inc
                 .suggested_name()
                 .or(probed)
@@ -817,42 +825,86 @@ impl<R: Runtime> DownloadManager<R> {
         self.inner.lock().unwrap().confirms.remove(&token);
     }
 
-    /// Opens (or keeps) the progress window for each newly started
-    /// download, unless the user turned that off.
-    fn open_progress_windows(&self, ids: &[u64]) {
+    /// Decides whether auto-opening a per-download progress window is helpful.
+    /// Avoids spamming popups when a batch starts together, while a queue is
+    /// draining, or when a progress window is already open.
+    fn should_open_progress_window(starting: usize, queued: usize, open_windows: usize) -> bool {
+        starting == 1 && queued == 0 && open_windows == 0
+    }
+
+    /// Claims progress windows to auto-open while holding the manager lock,
+    /// recording them in `opening_windows` so concurrent starts cannot each
+    /// spawn their own window before the first async `WebviewWindowBuilder`
+    /// registers with Tauri.
+    fn claim_progress_windows(&self, ids: &[u64]) -> Vec<(u64, String, String)> {
         use tauri::Manager as _;
-        let to_open: Vec<(u64, String)> = {
-            let mut g = self.inner.lock().unwrap();
-            if !g.settings.show_progress_window {
-                return;
-            }
-            let missing: Vec<u64> = ids
-                .iter()
-                .copied()
-                .filter(|id| {
-                    g.windows
-                        .get(id)
-                        .is_none_or(|label| self.app.get_webview_window(label).is_none())
+        let mut g = self.inner.lock().unwrap();
+        if !g.settings.show_progress_window {
+            return vec![];
+        }
+        let queued = g.items.iter().filter(|i| i.status == Status::Queued).count();
+        let open_windows = g
+            .windows
+            .values()
+            .filter(|label| {
+                g.opening_windows.contains(*label) || self.app.get_webview_window(label).is_some()
+            })
+            .count();
+        if !Self::should_open_progress_window(ids.len(), queued, open_windows) {
+            return vec![];
+        }
+        let missing: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                g.windows.get(id).is_none_or(|label| {
+                    !g.opening_windows.contains(label)
+                        && self.app.get_webview_window(label).is_none()
                 })
-                .collect();
-            missing
-                .into_iter()
-                .map(|id| {
-                    g.windows.insert(id, format!("dl-{id}"));
-                    let title = g
-                        .items
-                        .iter()
-                        .find(|i| i.id == id)
-                        .map(|i| i.filename.clone())
-                        .unwrap_or_default();
-                    (id, title)
-                })
-                .collect()
-        };
-        for (id, title) in to_open {
-            if let Err(e) =
-                crate::windows::open(&self.app, &format!("dl-{id}"), &format!("id={id}"), &title)
-            {
+            })
+            .collect();
+        missing
+            .into_iter()
+            .map(|id| {
+                let label = format!("dl-{id}");
+                g.windows.insert(id, label.clone());
+                g.opening_windows.insert(label.clone());
+                let title = g
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| i.filename.clone())
+                    .unwrap_or_default();
+                (id, label, title)
+            })
+            .collect()
+    }
+
+    /// Opens (or keeps) the progress window for a single newly started
+    /// download, unless the user turned that off or a batch/queue is running.
+    fn open_progress_windows(self: &Arc<Self>, ids: &[u64]) {
+        let to_open = self.claim_progress_windows(ids);
+        for (id, label, title) in to_open {
+            let this = Arc::clone(self);
+            let label_done = label.clone();
+            if let Err(e) = crate::windows::open_with_callback(
+                &self.app,
+                &label,
+                &format!("id={id}"),
+                &title,
+                move |ok| {
+                    let mut g = this.inner.lock().unwrap();
+                    g.opening_windows.remove(&label_done);
+                    if !ok && g.windows.get(&id).is_some_and(|l| l == &label_done) {
+                        g.windows.remove(&id);
+                    }
+                },
+            ) {
+                let mut g = self.inner.lock().unwrap();
+                g.opening_windows.remove(&label);
+                if g.windows.get(&id).is_some_and(|l| l == &label) {
+                    g.windows.remove(&id);
+                }
                 crate::log::line(&format!("could not open the download window: {e:#}"));
             }
         }
@@ -2010,5 +2062,36 @@ mod link_refresh_tests {
             super::explain_error("server returned 404 Not Found", true, "en"),
             "server returned 404 Not Found"
         );
+    }
+
+    #[test]
+    fn skips_progress_popup_spam_for_batches_and_queues() {
+        assert!(super::DownloadManager::<tauri::Wry>::should_open_progress_window(1, 0, 0));
+        assert!(!super::DownloadManager::<tauri::Wry>::should_open_progress_window(3, 17, 0));
+        assert!(!super::DownloadManager::<tauri::Wry>::should_open_progress_window(2, 0, 0));
+        assert!(!super::DownloadManager::<tauri::Wry>::should_open_progress_window(1, 5, 0));
+        assert!(!super::DownloadManager::<tauri::Wry>::should_open_progress_window(1, 0, 1));
+        assert!(!super::DownloadManager::<tauri::Wry>::should_open_progress_window(0, 0, 0));
+    }
+
+    #[test]
+    fn concurrent_claims_block_second_popup_while_first_window_is_opening() {
+        let mgr = super::DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.clone();
+        mgr.inner.lock().unwrap().settings.show_progress_window = true;
+        let first = mgr.claim_progress_windows(&[1]);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].1, "dl-1");
+        // Before the async builder finishes registering `dl-1`, a second
+        // concurrent start must see it as already opening and skip popping up.
+        assert!(mgr.claim_progress_windows(&[2]).is_empty());
+        // Once the opening slot is cleared (e.g. build failed), a single start can open again.
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.opening_windows.remove("dl-1");
+            g.windows.remove(&1);
+        }
+        assert_eq!(mgr.claim_progress_windows(&[2]).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

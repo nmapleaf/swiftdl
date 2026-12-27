@@ -195,8 +195,8 @@ interface TauriWindow {
 interface TauriGlobal {
   core: { invoke(cmd: string, args?: unknown): Promise<unknown> };
   event: { listen(ev: string, cb: (e: { payload: unknown }) => void): Promise<() => void> };
-  window?: { getCurrentWindow?(): TauriWindow };
-  dpi?: { LogicalSize: new (w: number, h: number) => unknown };
+  window?: { getCurrentWindow?(): TauriWindow; LogicalSize?: new (w: number, h: number) => unknown };
+  dpi?: { LogicalSize?: new (w: number, h: number) => unknown };
 }
 declare global {
   interface Window {
@@ -217,8 +217,16 @@ export function listen<K extends keyof Events>(ev: K, cb: (e: { payload: Events[
   return window.__TAURI__.event.listen(ev, cb as (e: { payload: unknown }) => void);
 }
 
+let missingLogicalSizeWarning = false;
 export const currentWindow = (): TauriWindow | undefined => window.__TAURI__.window?.getCurrentWindow?.();
-export const LogicalSize = window.__TAURI__.dpi?.LogicalSize;
+export const logicalSize = (): (new (w: number, h: number) => unknown) | undefined => {
+  const size = window.__TAURI__.dpi?.LogicalSize || window.__TAURI__.window?.LogicalSize;
+  if (!size && !missingLogicalSizeWarning) {
+    missingLogicalSizeWarning = true;
+    console.warn("SwiftDL: Tauri LogicalSize is unavailable; window fitting is disabled");
+  }
+  return size;
+};
 
 /** The page's elements by id. Every id passed is in the page's HTML, so the
  *  result is never null; the type covers the element kinds the pages use. */

@@ -219,7 +219,7 @@ declare global { interface Window { __video?: unknown } }
       { url: "https://example.com/photo1.jpg", name: "photo1.jpg" }, { url: "https://example.com/photo2.jpg", name: "photo2.jpg" },
       { url: "https://example.com/talk.mp4", name: "talk.mp4" }, { url: "https://example.com/data.zip", name: "data.zip" },
       { url: "https://example.com/about", name: "about" },
-    ], open_in_browser: () => {}, add_links: ({ text }: { text: string }) => text.split(/\s+/).filter((t) => /^https?:/i.test(t)).length, show_main: () => {},
+    ], open_in_browser: () => {}, add_links: ({ text }: { text: string }) => text.split(/\s+/).filter((t) => /^(https?:|ftp:|magnet:)/i.test(t)).length, show_main: () => {},
     check_update: () => ({ version: "99.0.0", page: "https://github.com/nmapleaf/swiftdl/releases/latest", size: 31 * MB, canInstall: true }),
     install_update: ({ attempt }) => new Promise<void>((resolve) => {
       let percent = 8;
@@ -255,6 +255,8 @@ declare global { interface Window { __video?: unknown } }
   };
 
   window.__TAURI__ = {
+    dpi: { LogicalSize: class { constructor(public width: number, public height: number) {} } },
+    window: { getCurrentWindow: () => ({ label: "main", setSize: async (size: unknown) => { (window as Window & { __mockSize?: unknown }).__mockSize = size; }, setTitle: async () => {}, minimize: async () => {}, close: async () => {}, toggleMaximize: async () => {}, hide: async () => {}, show: async () => {}, setFocus: async () => {}, isMaximized: async () => false, onResized: async () => () => {} }) },
     core: {
       invoke: async (cmd: string, args: unknown = {}) => {
         const fn = (commands as Record<string, (a: unknown) => unknown>)[cmd];
