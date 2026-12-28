@@ -46,6 +46,7 @@
         <div class="list" id="list">
           <div class="onboard" id="update" hidden></div>
           <div class="onboard" id="onboard" hidden></div>
+          <div class="onboard" id="when-done" role="status" hidden></div>
           <div class="bulk-bar" id="bulk-bar" hidden>
             <span id="bulk-count">0 selected</span>
             <button type="button" class="link-btn" id="bulk-all" data-i18n="common.selectAll">Select all</button>
@@ -237,7 +238,7 @@
           </div>
           <h2 data-i18n="settings.automation">Automation</h2>
           <div class="set-group">
-            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.whenDone">When all downloads finish</b><span data-i18n="settings.whenDoneHint">Happens once, then goes back to doing nothing</span></div>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.whenDone">When all downloads finish</b><span data-i18n="settings.whenDoneHint">Happens once, then goes back to doing nothing. Before sleeping or shutting down you get 60 seconds to cancel.</span></div>
               <div class="seg" id="set-whendone"><button type="button" data-v="nothing" data-i18n="settings.whenDone.nothing">Nothing</button><button type="button" data-v="close" data-i18n="settings.whenDone.close">Quit SwiftDL</button><button type="button" data-v="sleep" data-i18n="settings.whenDone.sleep">Sleep</button><button type="button" data-v="shutdown" data-i18n="settings.whenDone.shutdown">Shut down</button></div></div>
             <div class="set-row"><div class="sr-text"><b data-i18n="settings.startAt">Start the queue at</b><span id="set-startat-hint">Downloads wait until this time, once</span></div>
               <span class="custom"><input id="set-startat" type="time"> <button type="button" class="btn sm" id="set-startat-clear" data-i18n="settings.startAtClear">Clear</button></span></div>
@@ -287,6 +288,14 @@
         <button value="close" class="btn" data-i18n="browser.done">Done</button>
         <button type="button" class="btn primary" id="ext-open" data-i18n="browser.openFolder">Open extension folder</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-power" class="modal confirm" aria-labelledby="power-title">
+    <form method="dialog">
+      <h3 id="power-title" class="num" role="timer"></h3>
+      <p data-i18n="power.countdownBody">All downloads are finished. Save your work, or cancel to keep your computer on.</p>
+      <div class="confirm-foot"><button value="cancel" class="btn primary" autofocus data-i18n="action.cancel">Cancel</button></div>
     </form>
   </dialog>
 

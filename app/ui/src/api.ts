@@ -104,6 +104,8 @@ export interface Incoming {
 
 export interface AppState { items: Item[]; settings: Settings; pending: Incoming[]; version: string }
 export interface UpdateInfo { version: string; page: string; size: number; canInstall: boolean }
+export type PowerCountdown = { action: "sleep" | "shutdown"; left: number };
+export type PowerEvent = { id: number; countdown: PowerCountdown | null };
 /** Phone pairing: "ready" with a link and QR code, or why not. */
 export interface PhoneLink { state: "ready" | "restart" | "offline" | "off"; url: string | null; qr: string | null }
 /** The AI assistant (MCP) connection, and the program assistants start. */
@@ -150,6 +152,7 @@ export interface Commands {
   open_file: [{ id: number }, void];
   open_folder: [{ id: number }, void];
   set_settings: [{ settings: Settings }, void];
+  cancel_power: [{ id?: number }, boolean];
   set_zoom: [{ percent: number }, void];
   phone_link: [void, PhoneLink];
   connect_phone: [void, PhoneLink];
@@ -174,6 +177,7 @@ export interface Events {
   downloads: Item[];
   settings: Settings;
   incoming: unknown;
+  power: PowerEvent;
   "update-progress": { attempt: number; phase: "downloading" | "verifying" | "starting"; downloaded: number; total: number | null };
 }
 

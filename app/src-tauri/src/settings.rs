@@ -176,6 +176,17 @@ impl Settings {
         }
     }
 
+    /// Sleep and shutdown are one-shot actions. A restart must not power off
+    /// the computer because a previous run left one behind.
+    pub fn forget_power_action(&mut self) -> bool {
+        if crate::power::Action::from_setting(&self.when_done).is_some() {
+            self.when_done = "nothing".into();
+            true
+        } else {
+            false
+        }
+    }
+
     /// The category of a file name, by its extension ("Other" if none fits).
     pub fn category_of(&self, filename: &str) -> String {
         let ext = Path::new(filename)
@@ -338,5 +349,25 @@ mod tests {
     fn older_settings_get_the_default_categories() {
         let s: Settings = serde_json::from_str(r#"{"sortIntoCategories":true}"#).unwrap();
         assert_eq!(s.categories, default_categories());
+    }
+
+    #[test]
+    fn a_restart_forgets_sleep_and_shutdown() {
+        for value in ["sleep", "shutdown"] {
+            let mut s = Settings {
+                when_done: value.into(),
+                ..Default::default()
+            };
+            assert!(s.forget_power_action(), "changed {value}");
+            assert_eq!(s.when_done, "nothing", "forgot {value}");
+        }
+        for value in ["close", "nothing"] {
+            let mut s = Settings {
+                when_done: value.into(),
+                ..Default::default()
+            };
+            assert!(!s.forget_power_action(), "kept {value} as is");
+            assert_eq!(s.when_done, value, "kept {value}");
+        }
     }
 }

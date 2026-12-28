@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Opening the New download dialog no longer reads the clipboard and probes a link automatically (#75).
+- Windows downloads mark new `.part` files as sparse and check free disk space before preallocating, avoiding long stalls and double zero-filling; a failed save keeps paused downloads and their original error (#57).
+- The HTTP file download engine only sends the original site's `Cookie`, `Authorization`, `Proxy-Authorization` and `Referer` headers to URLs with the same scheme, host and port; third-party mirrors, cross-origin redirects and manually changed cross-origin links receive none (#92A).
+- Sleep and shutdown after all downloads finish now wait for a 60-second countdown you can cancel in SwiftDL, with a banner showing the armed action; restarting clears a leftover sleep or shutdown choice (#69).
+
 ## [0.6.8] - 2026-12-27
 
 ### Added

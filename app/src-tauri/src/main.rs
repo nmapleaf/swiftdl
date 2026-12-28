@@ -22,6 +22,7 @@ mod metalink;
 mod stream;
 mod update;
 mod windows;
+mod power;
 
 use manager::DownloadManager;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
-pub fn show_main_window(app: &AppHandle) {
+pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -199,6 +200,7 @@ fn main() {
             commands::open_file,
             commands::open_folder,
             commands::set_settings,
+            commands::cancel_power,
             commands::open_url,
             commands::extension_dir,
             commands::open_extension_folder,

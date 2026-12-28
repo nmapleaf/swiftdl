@@ -181,6 +181,11 @@ pub fn set_settings(m: Mgr, settings: Settings) {
     m.set_settings(settings);
 }
 
+#[tauri::command]
+pub fn cancel_power(m: Mgr, id: Option<u64>) -> bool {
+    m.cancel_power(id)
+}
+
 /// Interface size (#29). Zooming the whole page, rather than with CSS zoom,
 /// keeps the layout inside the window at any size.
 #[tauri::command]

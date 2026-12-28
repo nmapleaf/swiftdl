@@ -2,6 +2,7 @@
 //! between the engine and the UI. All state sits behind one mutex that is
 //! never held across an `.await`.
 
+use crate::power::{Action, Countdown, PowerEvent, Step};
 use crate::settings::Settings;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -190,6 +191,137 @@ struct Inner {
     opening_windows: HashSet<String>,
     next_id: u64,
     dirty: bool,
+    countdown: Option<ActiveCountdown>,
+    next_countdown_id: u64,
+    /// Bumped whenever settings change `when_done`, so an interrupted
+    /// countdown never overwrites a newer user choice.
+    when_done_gen: u64,
+}
+
+/// The sleep/shutdown countdown currently armed. It lives inside `Inner` so
+/// starting, stepping, interrupting and cancelling it share one atomic lock.
+struct ActiveCountdown {
+    id: u64,
+    countdown: Countdown,
+    /// Snapshot of `Inner::when_done_gen` when this countdown began.
+    when_done_gen: u64,
+}
+
+fn is_idle_locked(g: &Inner) -> bool {
+    g.running.is_empty() && !g.items.iter().any(|i| i.status == Status::Queued)
+}
+
+/// Takes an active countdown under the `Inner` lock and restores the action
+/// only when the user has not changed `when_done` since it began.
+fn interrupt_countdown_locked(g: &mut Inner) -> Option<(u64, Option<Settings>)> {
+    let active = g.countdown.take()?;
+    if g.when_done_gen == active.when_done_gen {
+        g.settings.when_done = active.countdown.action.setting().into();
+        let settings = g.settings.clone();
+        Some((active.id, Some(settings)))
+    } else {
+        Some((active.id, None))
+    }
+}
+
+enum CountdownTick {
+    Stale,
+    Wait(Countdown),
+    Busy(Option<(u64, Option<Settings>)>),
+    Go,
+}
+
+/// Advances one awake second of the countdown with the `Inner` lock held.
+fn tick_countdown_locked(g: &mut Inner, id: u64) -> CountdownTick {
+    if g.countdown.as_ref().is_none_or(|active| active.id != id) {
+        return CountdownTick::Stale;
+    }
+    let idle = is_idle_locked(g);
+    let step = g
+        .countdown
+        .as_mut()
+        .expect("active countdown checked above")
+        .countdown
+        .step(idle);
+    match step {
+        Step::Wait => CountdownTick::Wait(
+            g.countdown
+                .as_ref()
+                .expect("active countdown still present")
+                .countdown,
+        ),
+        Step::Busy => CountdownTick::Busy(interrupt_countdown_locked(g)),
+        Step::Go => {
+            // Commit the decision to go under the same lock: a cancel arriving
+            // after this point must see None and return false.
+            g.countdown = None;
+            CountdownTick::Go
+        }
+    }
+}
+
+fn apply_settings_locked(g: &mut Inner, settings: Settings) {
+    if g.settings.when_done != settings.when_done {
+        g.when_done_gen = g.when_done_gen.wrapping_add(1);
+    }
+    g.settings = settings;
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    fn origin(value: &str) -> Option<(String, String, Option<u16>)> {
+        let url = url::Url::parse(value).ok()?;
+        Some((
+            url.scheme().to_ascii_lowercase(),
+            url.host_str()?.to_ascii_lowercase(),
+            url.port_or_known_default(),
+        ))
+    }
+    match (origin(a), origin(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+enum FinishedPower {
+    Unchanged,
+    ChangedOnly,
+    Close,
+    Countdown {
+        id: u64,
+        start: Countdown,
+        replaced_id: Option<u64>,
+    },
+}
+
+/// Consumes the one-shot `when_done` and arms the countdown in one critical
+/// section, so a user setting change can never be overwritten by an older
+/// countdown generation.
+fn take_finished_power_locked(g: &mut Inner, completed: bool) -> FinishedPower {
+    if !(completed && is_idle_locked(g) && g.settings.when_done != "nothing") {
+        return FinishedPower::Unchanged;
+    }
+    let kind = std::mem::replace(&mut g.settings.when_done, "nothing".into());
+    if kind == "close" {
+        return FinishedPower::Close;
+    }
+    let Some(action) = Action::from_setting(&kind) else {
+        return FinishedPower::ChangedOnly;
+    };
+    let start = Countdown::new(action);
+    let replaced_id = g.countdown.take().map(|old| old.id);
+    let id = g.next_countdown_id + 1;
+    g.next_countdown_id = id;
+    let when_done_gen = g.when_done_gen;
+    g.countdown = Some(ActiveCountdown {
+        id,
+        countdown: start,
+        when_done_gen,
+    });
+    FinishedPower::Countdown {
+        id,
+        start,
+        replaced_id,
+    }
 }
 
 pub struct DownloadManager<R: Runtime = tauri::Wry> {
@@ -199,6 +331,12 @@ pub struct DownloadManager<R: Runtime = tauri::Wry> {
     /// The tray's "Ignore speed limit" is on.
     limit_off: std::sync::atomic::AtomicBool,
     data_dir: PathBuf,
+    /// Serializes reading the countdown state and updating always-on-top.
+    /// Lock order: `power_ui_lock` then `inner`.
+    power_ui_lock: Mutex<()>,
+    /// Serializes snapshotting and emitting `"settings"` events.
+    /// Lock order: `settings_emit_lock` then `inner`.
+    settings_emit_lock: Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -211,6 +349,13 @@ impl<R: Runtime> DownloadManager<R> {
         std::fs::create_dir_all(&data_dir)?;
         let mut settings: Settings = load_json(&data_dir.join("settings.json")).unwrap_or_default();
         settings.tidy_categories();
+        if settings.forget_power_action() {
+            if let Err(e) = save_json(&data_dir.join("settings.json"), &settings) {
+                crate::log::line(&format!(
+                    "could not save settings after clearing a leftover power action: {e}"
+                ));
+            }
+        }
         if settings.download_dir.as_os_str().is_empty() {
             settings.download_dir = default_download_dir;
         }
@@ -235,6 +380,8 @@ impl<R: Runtime> DownloadManager<R> {
             limit_off: std::sync::atomic::AtomicBool::new(false),
             limiter: Arc::new(SpeedLimiter::new(settings.speed_limit_kib * 1024)),
             data_dir,
+            power_ui_lock: Mutex::new(()),
+            settings_emit_lock: Mutex::new(()),
             inner: Mutex::new(Inner {
                 items,
                 settings,
@@ -246,6 +393,9 @@ impl<R: Runtime> DownloadManager<R> {
                 opening_windows: HashSet::new(),
                 next_id,
                 dirty: false,
+                countdown: None,
+                next_countdown_id: 0,
+                when_done_gen: 0,
             }),
         }))
     }
@@ -289,7 +439,7 @@ impl<R: Runtime> DownloadManager<R> {
 
     pub fn add(self: &Arc<Self>, req: AddRequest) -> u64 {
         let filename = req.filename.trim().to_string();
-        let id = {
+        let (id, interrupted) = {
             let mut g = self.inner.lock().unwrap();
             // Existing items own their final, `.part` and `.swiftdl` paths,
             // including paused items whose final file does not exist yet.
@@ -351,8 +501,14 @@ impl<R: Runtime> DownloadManager<R> {
             if let Some(label) = req.window {
                 g.windows.insert(id, label);
             }
-            id
+            let interrupted = if !is_idle_locked(&g) {
+                interrupt_countdown_locked(&mut g)
+            } else {
+                None
+            };
+            (id, interrupted)
         };
+        self.finish_interrupted_countdown(interrupted);
         self.changed();
         self.schedule();
         id
@@ -377,7 +533,7 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     pub fn resume(self: &Arc<Self>, ids: &[u64]) {
-        {
+        let interrupted = {
             let mut g = self.inner.lock().unwrap();
             for item in g.items.iter_mut().filter(|i| ids.contains(&i.id)) {
                 if matches!(item.status, Status::Paused | Status::Error) {
@@ -385,7 +541,13 @@ impl<R: Runtime> DownloadManager<R> {
                     item.error = None;
                 }
             }
-        }
+            if !is_idle_locked(&g) {
+                interrupt_countdown_locked(&mut g)
+            } else {
+                None
+            }
+        };
+        self.finish_interrupted_countdown(interrupted);
         self.changed();
         self.schedule();
     }
@@ -418,9 +580,13 @@ impl<R: Runtime> DownloadManager<R> {
 
     /// Makes the computer's start-up list match the setting.
     pub fn apply_autostart(&self) {
-        use tauri_plugin_autostart::ManagerExt;
         let want = self.settings().run_at_startup;
-        let launcher = self.app.autolaunch();
+        let Some(launcher) = tauri::Manager::try_state::<
+            tauri_plugin_autostart::AutoLaunchManager,
+        >(&self.app)
+        else {
+            return;
+        };
         match launcher.is_enabled() {
             Ok(now) if now != want => {
                 if let Err(e) = if want {
@@ -445,15 +611,21 @@ impl<R: Runtime> DownloadManager<R> {
             crate::log::line(&format!("could not update browser extension offer: {e:#}"));
         }
         // Only a submitted setting reaches this path: Cancel leaves native text alone.
-        self.inner.lock().unwrap().settings = settings.clone();
+        apply_settings_locked(&mut self.inner.lock().unwrap(), settings.clone());
         if let Some(tray) = tauri::Manager::try_state::<crate::TrayLabels>(&self.app) {
             tray.update(&settings.language);
         }
         // Open windows (download windows) follow the theme at once.
-        let _ = self.app.emit("settings", &settings);
+        self.emit_latest_settings();
         self.apply_autostart();
         self.save();
         self.schedule();
+    }
+
+    fn emit_latest_settings(&self) {
+        let _serial = self.settings_emit_lock.lock().unwrap();
+        let settings = self.inner.lock().unwrap().settings.clone();
+        let _ = self.app.emit("settings", &settings);
     }
 
     fn apply_limit(&self, kib: u64) {
@@ -912,74 +1084,87 @@ impl<R: Runtime> DownloadManager<R> {
 
     /// Starts queued downloads until `max_concurrent` are running.
     fn schedule(self: &Arc<Self>) {
-        let to_start: Vec<(
+        type StartJob = (
             u64,
             Request,
             Kind,
             Arc<Progress>,
             crate::media::Note,
             CancellationToken,
-        )> = {
+        );
+        let (to_start, interrupted): (
+            Vec<StartJob>,
+            Option<(u64, Option<Settings>)>,
+        ) = {
             let mut g = self.inner.lock().unwrap();
-            let Inner {
-                items,
-                running,
-                settings,
-                ..
-            } = &mut *g;
-            // A start time in the future holds the whole queue.
-            let held = settings.start_at > now_ms();
-            let free = if held {
-                0
-            } else {
-                settings.max_concurrent.max(1).saturating_sub(running.len())
+            let to_start = {
+                let Inner {
+                    items,
+                    running,
+                    settings,
+                    ..
+                } = &mut *g;
+                // A start time in the future holds the whole queue.
+                let held = settings.start_at > now_ms();
+                let free = if held {
+                    0
+                } else {
+                    settings.max_concurrent.max(1).saturating_sub(running.len())
+                };
+                let connections = settings.connections;
+                items
+                    .iter_mut()
+                    .filter(|i| i.status == Status::Queued)
+                    .take(free)
+                    .map(|item| {
+                        let id = item.id;
+                        item.status = Status::Downloading;
+                        let req = Request {
+                            url: item.url.clone(),
+                            dest: item.path.clone(),
+                            connections,
+                            headers: to_header_map(&item.headers),
+                            restart: false,
+                            mirrors: item.mirrors.clone(),
+                        };
+                        let progress = Arc::new(Progress::default());
+                        progress
+                            .downloaded
+                            .store(item.downloaded, Ordering::Relaxed);
+                        progress
+                            .total
+                            .store(item.size.unwrap_or(0), Ordering::Relaxed);
+                        let cancel = CancellationToken::new();
+                        let note = crate::media::Note::default();
+                        running.insert(
+                            id,
+                            Running {
+                                path: item.path.clone(),
+                                cancel: cancel.clone(),
+                                progress: progress.clone(),
+                                last: (item.downloaded, Instant::now()),
+                                speed: 0.0,
+                                note: note.clone(),
+                            },
+                        );
+                        let kind = match (&item.torrent_files, &item.format) {
+                            _ if crate::ftp::is_ftp(&item.url) => Kind::Ftp,
+                            (Some(files), _) => Kind::Torrent(files.clone()),
+                            (None, Some(format)) => Kind::Media(format.clone()),
+                            (None, None) => Kind::File,
+                        };
+                        (id, req, kind, progress, note, cancel)
+                    })
+                    .collect::<Vec<StartJob>>()
             };
-            let connections = settings.connections;
-            items
-                .iter_mut()
-                .filter(|i| i.status == Status::Queued)
-                .take(free)
-                .map(|item| {
-                    let id = item.id;
-                    item.status = Status::Downloading;
-                    let req = Request {
-                        url: item.url.clone(),
-                        dest: item.path.clone(),
-                        connections,
-                        headers: to_header_map(&item.headers),
-                        restart: false,
-                        mirrors: item.mirrors.clone(),
-                    };
-                    let progress = Arc::new(Progress::default());
-                    progress
-                        .downloaded
-                        .store(item.downloaded, Ordering::Relaxed);
-                    progress
-                        .total
-                        .store(item.size.unwrap_or(0), Ordering::Relaxed);
-                    let cancel = CancellationToken::new();
-                    let note = crate::media::Note::default();
-                    running.insert(
-                        id,
-                        Running {
-                            path: item.path.clone(),
-                            cancel: cancel.clone(),
-                            progress: progress.clone(),
-                            last: (item.downloaded, Instant::now()),
-                            speed: 0.0,
-                            note: note.clone(),
-                        },
-                    );
-                    let kind = match (&item.torrent_files, &item.format) {
-                        _ if crate::ftp::is_ftp(&item.url) => Kind::Ftp,
-                        (Some(files), _) => Kind::Torrent(files.clone()),
-                        (None, Some(format)) => Kind::Media(format.clone()),
-                        (None, None) => Kind::File,
-                    };
-                    (id, req, kind, progress, note, cancel)
-                })
-                .collect()
+            let interrupted = if !is_idle_locked(&g) {
+                interrupt_countdown_locked(&mut g)
+            } else {
+                None
+            };
+            (to_start, interrupted)
         };
+        self.finish_interrupted_countdown(interrupted);
         if to_start.is_empty() {
             return;
         }
@@ -1201,21 +1386,29 @@ impl<R: Runtime> DownloadManager<R> {
         // "When all downloads finish": once nothing is running or waiting.
         let action = {
             let mut g = self.inner.lock().unwrap();
-            let idle = g.running.is_empty() && !g.items.iter().any(|i| i.status == Status::Queued);
-            if completed && idle && g.settings.when_done != "nothing" {
-                Some(std::mem::replace(
-                    &mut g.settings.when_done,
-                    "nothing".into(),
-                ))
-            } else {
-                None
-            }
+            take_finished_power_locked(&mut g, completed)
         };
-        if let Some(kind) = action {
-            let settings = self.inner.lock().unwrap().settings.clone();
-            let _ = self.app.emit("settings", &settings);
-            self.save();
-            self.power(&kind);
+        match action {
+            FinishedPower::Unchanged => {}
+            FinishedPower::ChangedOnly => {
+                self.save();
+                self.emit_latest_settings();
+            }
+            FinishedPower::Close => {
+                self.save();
+                self.emit_latest_settings();
+                crate::log::line("all downloads finished: close");
+                self.app.exit(0);
+            }
+            FinishedPower::Countdown {
+                id,
+                start,
+                replaced_id,
+            } => {
+                self.save();
+                self.emit_latest_settings();
+                self.start_power_countdown(id, start, replaced_id);
+            }
         }
     }
 
@@ -1344,36 +1537,141 @@ impl<R: Runtime> DownloadManager<R> {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("That isn't a web link".into());
         }
-        {
+        let interrupted = {
             let mut g = self.inner.lock().unwrap();
-            let Some(item) = g.items.iter_mut().find(|i| i.id == id) else {
-                return Err("Download not found".into());
-            };
-            if item.format.is_some() || item.torrent_files.is_some() {
-                return Err("Only regular file downloads can change address".into());
+            {
+                let Some(item) = g.items.iter_mut().find(|i| i.id == id) else {
+                    return Err("Download not found".into());
+                };
+                if item.format.is_some() || item.torrent_files.is_some() {
+                    return Err("Only regular file downloads can change address".into());
+                }
+                if !matches!(item.status, Status::Paused | Status::Error) {
+                    return Err("Pause the download first".into());
+                }
+                if let Some(headers) = headers {
+                    // Validate the item before replacing either its URL or captured
+                    // credentials. An empty set removes stale cookies and referrers.
+                    item.headers = headers;
+                } else if !same_origin(&item.url, url) {
+                    // A manually chosen cross-origin link must not receive the
+                    // old site's credentials; keep harmless headers such as UA.
+                    item.headers.retain(|(name, _)| {
+                        !matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "cookie" | "authorization" | "proxy-authorization" | "referer"
+                        )
+                    });
+                }
+                item.url = url.to_string();
+                item.error = None;
+                item.status = Status::Queued;
+                swiftdl_engine::rebase_saved(&item.path, url);
             }
-            if !matches!(item.status, Status::Paused | Status::Error) {
-                return Err("Pause the download first".into());
+            if !is_idle_locked(&g) {
+                interrupt_countdown_locked(&mut g)
+            } else {
+                None
             }
-            if let Some(headers) = headers {
-                // Validate the item before replacing either its URL or captured
-                // credentials. An empty set removes stale cookies and referrers.
-                item.headers = headers;
-            }
-            item.url = url.to_string();
-            item.error = None;
-            swiftdl_engine::rebase_saved(&item.path, url);
-        }
-        self.resume(&[id]);
+        };
+        self.finish_interrupted_countdown(interrupted);
+        self.changed();
+        self.schedule();
         Ok(())
     }
 
-    /// Quit, sleep or shut down, with a notice first.
-    fn power(&self, kind: &str) {
+    fn finish_interrupted_countdown(&self, interrupted: Option<(u64, Option<Settings>)>) {
+        let Some((id, restored_settings)) = interrupted else {
+            return;
+        };
+        self.sync_keep_on_top();
+        crate::log::line("a new download started; cancelled sleep/shutdown");
+        let _ = self.app.emit(
+            "power",
+            PowerEvent {
+                id,
+                countdown: None,
+            },
+        );
+        if restored_settings.is_some() {
+            self.save();
+            self.emit_latest_settings();
+        }
+    }
+
+    pub fn cancel_power(&self, id: Option<u64>) -> bool {
+        let active = {
+            let mut g = self.inner.lock().unwrap();
+            match g.countdown.as_ref() {
+                Some(active) if id.is_none_or(|want| want == active.id) => g.countdown.take(),
+                _ => None,
+            }
+        };
+        let Some(active) = active else {
+            return false;
+        };
+        self.sync_keep_on_top();
+        crate::log::line("cancelled the sleep/shutdown countdown");
+        let _ = self.app.emit(
+            "power",
+            PowerEvent {
+                id: active.id,
+                countdown: None,
+            },
+        );
+        true
+    }
+
+    fn keep_on_top(&self, on: bool) {
+        use tauri::Manager as _;
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.set_always_on_top(on);
+        }
+    }
+
+    fn sync_keep_on_top(&self) {
+        let _guard = self.power_ui_lock.lock().unwrap();
+        let active = self.inner.lock().unwrap().countdown.is_some();
+        self.keep_on_top(active);
+    }
+
+    fn has_active_countdown(&self) -> bool {
+        self.inner.lock().unwrap().countdown.is_some()
+    }
+
+    fn is_countdown_active(&self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .countdown
+            .as_ref()
+            .is_some_and(|active| active.id == id)
+    }
+
+    /// Sleep and shutdown wait 60 seconds while the user can cancel; a new
+    /// download also cancels and restores the setting.
+    fn start_power_countdown(
+        self: &Arc<Self>,
+        id: u64,
+        start: Countdown,
+        replaced_id: Option<u64>,
+    ) {
         use tauri_plugin_notification::NotificationExt;
-        crate::log::line(&format!("all downloads finished: {kind}"));
-        if kind == "close" {
-            self.app.exit(0);
+        let action = start.action;
+        crate::log::line(&format!(
+            "all downloads finished: {}",
+            action.setting()
+        ));
+        if let Some(old_id) = replaced_id {
+            let _ = self.app.emit(
+                "power",
+                PowerEvent {
+                    id: old_id,
+                    countdown: None,
+                },
+            );
+        }
+        if !self.is_countdown_active(id) {
             return;
         }
         let language = self.settings().language;
@@ -1382,49 +1680,82 @@ impl<R: Runtime> DownloadManager<R> {
             .notification()
             .builder()
             .title(crate::i18n::saved_text(&language, "download.allFinished"))
-            .body(crate::i18n::power_text(&language, kind))
+            .body(crate::i18n::power_text(&language, action.setting()))
             .show();
-        let kind = kind.to_string();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
-            let mut cmd;
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd = if kind == "sleep" {
-                    let mut c = std::process::Command::new("rundll32.exe");
-                    c.args(["powrprof.dll,SetSuspendState", "0,1,0"]);
-                    c
-                } else {
-                    let mut c = std::process::Command::new("shutdown");
-                    c.args(["/s", "/t", "60"]);
-                    c
-                };
-                cmd.creation_flags(0x0800_0000);
+        {
+            let guard = self.power_ui_lock.lock().unwrap();
+            let current = self
+                .inner
+                .lock()
+                .unwrap()
+                .countdown
+                .as_ref()
+                .is_some_and(|active| active.id == id);
+            if !current {
+                drop(guard);
+                self.sync_keep_on_top();
+                return;
             }
-            #[cfg(target_os = "macos")]
-            {
-                cmd = if kind == "sleep" {
-                    let mut c = std::process::Command::new("pmset");
-                    c.arg("sleepnow");
-                    c
-                } else {
-                    let mut c = std::process::Command::new("osascript");
-                    c.args(["-e", "tell app \"System Events\" to shut down"]);
-                    c
-                };
+            crate::show_main_window(&self.app);
+            self.keep_on_top(true);
+            let still_current = self
+                .inner
+                .lock()
+                .unwrap()
+                .countdown
+                .as_ref()
+                .is_some_and(|active| active.id == id);
+            if !still_current {
+                drop(guard);
+                self.sync_keep_on_top();
+                return;
             }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            {
-                cmd = std::process::Command::new("systemctl");
-                cmd.arg(if kind == "sleep" {
-                    "suspend"
-                } else {
-                    "poweroff"
-                });
-            }
-            if let Err(e) = cmd.spawn() {
-                crate::log::line(&format!("could not {kind}: {e}"));
+        }
+        let _ = self.app.emit(
+            "power",
+            PowerEvent {
+                id,
+                countdown: Some(start),
+            },
+        );
+        let this = self.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let tick = {
+                let mut g = this.inner.lock().unwrap();
+                tick_countdown_locked(&mut g, id)
+            };
+            match tick {
+                CountdownTick::Stale => return,
+                CountdownTick::Wait(snapshot) => {
+                    let _ = this.app.emit(
+                        "power",
+                        PowerEvent {
+                            id,
+                            countdown: Some(snapshot),
+                        },
+                    );
+                }
+                CountdownTick::Busy(interrupted) => {
+                    this.finish_interrupted_countdown(interrupted);
+                    return;
+                }
+                CountdownTick::Go => {
+                    let _ = this.app.emit(
+                        "power",
+                        PowerEvent {
+                            id,
+                            countdown: None,
+                        },
+                    );
+                    this.sync_keep_on_top();
+                    this.save();
+                    crate::log::line(&format!("{} now", action.setting()));
+                    if let Err(e) = action.execute() {
+                        crate::log::line(&format!("could not {}: {e}", action.setting()));
+                    }
+                    return;
+                }
             }
         });
     }
@@ -1441,9 +1772,8 @@ impl<R: Runtime> DownloadManager<R> {
             }
         };
         if due {
-            let settings = self.inner.lock().unwrap().settings.clone();
-            let _ = self.app.emit("settings", &settings);
             self.save();
+            self.emit_latest_settings();
             self.schedule();
         }
     }
@@ -2092,6 +2422,368 @@ mod link_refresh_tests {
             g.windows.remove(&1);
         }
         assert_eq!(mgr.claim_progress_windows(&[2]).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+    use crate::power::{Action, Countdown};
+
+    fn manager_with_settings(
+        tag: &str,
+        when_done: &str,
+    ) -> (Arc<DownloadManager<tauri::test::MockRuntime>>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "swiftdl-power-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            format!(r#"{{"whenDone":"{when_done}"}}"#),
+        )
+        .unwrap();
+        let app = tauri::test::mock_app();
+        let mgr =
+            DownloadManager::new(app.handle().clone(), dir.clone(), std::env::temp_dir()).unwrap();
+        (mgr, dir)
+    }
+
+    fn arm_countdown(
+        mgr: &DownloadManager<tauri::test::MockRuntime>,
+        action: Action,
+        left: u32,
+    ) -> u64 {
+        let mut g = mgr.inner.lock().unwrap();
+        let id = g.next_countdown_id + 1;
+        g.next_countdown_id = id;
+        g.countdown = Some(ActiveCountdown {
+            id,
+            countdown: Countdown { action, left },
+            when_done_gen: g.when_done_gen,
+        });
+        id
+    }
+
+    fn add_request(dir: &Path, start: bool) -> AddRequest {
+        AddRequest {
+            url: "https://example.invalid/file.bin".into(),
+            filename: "file.bin".into(),
+            dir: dir.to_path_buf(),
+            headers: vec![],
+            start,
+            window: None,
+            format: None,
+            size: Some(100),
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        }
+    }
+
+    fn hold_queue(mgr: &DownloadManager<tauri::test::MockRuntime>) {
+        mgr.inner.lock().unwrap().settings.start_at = now_ms() + 60_000;
+    }
+
+    #[test]
+    fn restart_forgets_leftover_sleep_and_shutdown_but_keeps_close() {
+        for value in ["sleep", "shutdown"] {
+            let (mgr, dir) = manager_with_settings(value, value);
+            assert_eq!(mgr.settings().when_done, "nothing", "{value}");
+            let on_disk: Settings = serde_json::from_str(
+                &std::fs::read_to_string(dir.join("settings.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(on_disk.when_done, "nothing", "{value} saved to disk");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let (mgr, dir) = manager_with_settings("close", "close");
+        assert_eq!(mgr.settings().when_done, "close");
+        let on_disk: Settings =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(on_disk.when_done, "close");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cancel_power_only_matches_the_active_id() {
+        let (mgr, dir) = manager_with_settings("cancel-id", "nothing");
+        let id = arm_countdown(&mgr, Action::Shutdown, 30);
+        assert!(!mgr.cancel_power(Some(id + 1)), "wrong id does nothing");
+        assert!(!mgr.cancel_power(Some(0)));
+        assert!(mgr.cancel_power(Some(id)), "matching id cancels");
+        assert!(!mgr.cancel_power(Some(id)), "already cancelled");
+
+        let _second = arm_countdown(&mgr, Action::Sleep, 20);
+        assert!(!mgr.cancel_power(Some(id)), "old id cannot cancel new one");
+        assert!(mgr.cancel_power(None), "no id cancels the active countdown");
+        assert!(!mgr.cancel_power(None), "nothing left to cancel");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn enqueueing_a_download_interrupts_the_countdown_and_restores_when_done() {
+        let (mgr, dir) = manager_with_settings("add-interrupt", "nothing");
+        hold_queue(&mgr);
+        let _id = arm_countdown(&mgr, Action::Sleep, 60);
+        mgr.add(add_request(&dir, true));
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert!(g.countdown.is_none(), "countdown interrupted atomically");
+        }
+        assert_eq!(mgr.settings().when_done, "sleep", "action restored");
+        assert!(
+            mgr.snapshot()
+                .iter()
+                .any(|i| i.status == Status::Queued)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resuming_a_download_interrupts_the_countdown_and_restores_when_done() {
+        let (mgr, dir) = manager_with_settings("resume-interrupt", "nothing");
+        hold_queue(&mgr);
+        let item = mgr.add(add_request(&dir, false));
+        let _id = arm_countdown(&mgr, Action::Shutdown, 60);
+        mgr.resume(&[item]);
+        assert!(mgr.inner.lock().unwrap().countdown.is_none());
+        assert_eq!(mgr.settings().when_done, "shutdown");
+        let items = mgr.snapshot();
+        assert_eq!(
+            items.iter().find(|i| i.id == item).unwrap().status,
+            Status::Queued
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn setting_a_new_url_interrupts_the_countdown_and_restores_when_done() {
+        let (mgr, dir) = manager_with_settings("url-interrupt", "nothing");
+        hold_queue(&mgr);
+        let item = mgr.add(add_request(&dir, false));
+        let _id = arm_countdown(&mgr, Action::Sleep, 60);
+        mgr.set_url(item, "https://example.invalid/new.bin")
+            .unwrap();
+        assert!(mgr.inner.lock().unwrap().countdown.is_none());
+        assert_eq!(mgr.settings().when_done, "sleep");
+        let items = mgr.snapshot();
+        let updated = items.iter().find(|i| i.id == item).unwrap();
+        assert_eq!(updated.status, Status::Queued);
+        assert_eq!(updated.url, "https://example.invalid/new.bin");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_user_when_done_change_is_not_overwritten_by_an_interruption() {
+        let (mgr, dir) = manager_with_settings("gen", "nothing");
+        hold_queue(&mgr);
+        let id = arm_countdown(&mgr, Action::Shutdown, 60);
+        let mut changed = mgr.settings();
+        changed.when_done = "close".into();
+        mgr.set_settings(changed);
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert_eq!(g.when_done_gen, 1, "changing when_done bumps generation");
+            assert_eq!(g.settings.when_done, "close");
+        }
+        mgr.add(add_request(&dir, true));
+        let g = mgr.inner.lock().unwrap();
+        assert!(g.countdown.is_none(), "new task interrupted {id}");
+        assert_eq!(
+            g.settings.when_done, "close",
+            "the user's new choice must survive"
+        );
+        drop(g);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_setting_changed_after_finish_consumption_is_not_overwritten() {
+        let (mgr, dir) = manager_with_settings("s3-race", "nothing");
+        hold_queue(&mgr);
+        let (id, start) = {
+            let mut g = mgr.inner.lock().unwrap();
+            g.settings.when_done = "shutdown".into();
+            match take_finished_power_locked(&mut g, true) {
+                FinishedPower::Countdown {
+                    id,
+                    start,
+                    replaced_id: None,
+                } => (id, start),
+                _ => panic!("expected an armed shutdown countdown"),
+            }
+        };
+        assert_eq!(start.action, Action::Shutdown);
+        assert_eq!(mgr.settings().when_done, "nothing");
+        assert!(mgr.is_countdown_active(id));
+
+        let mut changed = mgr.settings();
+        changed.when_done = "sleep".into();
+        mgr.set_settings(changed);
+        assert_eq!(mgr.inner.lock().unwrap().when_done_gen, 1);
+
+        mgr.add(add_request(&dir, true));
+        assert!(mgr.inner.lock().unwrap().countdown.is_none());
+        assert_eq!(
+            mgr.settings().when_done,
+            "sleep",
+            "the later user choice must survive the interruption"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_interrupted_countdown_is_inactive_for_a_stale_start() {
+        let (mgr, dir) = manager_with_settings("m3-stale", "nothing");
+        hold_queue(&mgr);
+        let id = arm_countdown(&mgr, Action::Shutdown, 60);
+        assert!(mgr.is_countdown_active(id));
+        mgr.add(add_request(&dir, true));
+        assert!(!mgr.is_countdown_active(id));
+
+        // A stale startup flow must return before touching the window or top state.
+        mgr.start_power_countdown(id, Countdown::new(Action::Shutdown), None);
+        assert!(!mgr.is_countdown_active(id));
+        assert!(mgr.inner.lock().unwrap().countdown.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_countdown_compensation_keeps_a_newer_countdown_active() {
+        let (mgr, dir) = manager_with_settings("m3a-compensate", "nothing");
+        hold_queue(&mgr);
+        let a_id = arm_countdown(&mgr, Action::Sleep, 60);
+        mgr.add(add_request(&dir, true));
+        assert!(!mgr.is_countdown_active(a_id));
+        assert!(!mgr.has_active_countdown());
+
+        let b_id = arm_countdown(&mgr, Action::Shutdown, 60);
+        assert!(mgr.has_active_countdown());
+        assert!(mgr.is_countdown_active(b_id));
+
+        // A stale A flow must reconcile with the real state, keeping B on top.
+        mgr.sync_keep_on_top();
+        mgr.start_power_countdown(a_id, Countdown::new(Action::Sleep), None);
+
+        assert!(mgr.has_active_countdown());
+        assert!(!mgr.is_countdown_active(a_id));
+        assert!(mgr.is_countdown_active(b_id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_manual_cross_origin_url_change_drops_credentials_and_keeps_other_headers() {
+        let (mgr, dir) = manager_with_settings("set-url-cross", "nothing");
+        hold_queue(&mgr);
+        let mut headers = vec![
+            ("Cookie".to_string(), "sid=secret".to_string()),
+            ("authorization".to_string(), "Bearer secret".to_string()),
+            (
+                "Proxy-Authorization".to_string(),
+                "Basic secret".to_string(),
+            ),
+            (
+                "Referer".to_string(),
+                "https://example.com/page".to_string(),
+            ),
+            ("User-Agent".to_string(), "SwiftDL".to_string()),
+        ];
+        headers.sort();
+        for target in [
+            "https://other.example/file.bin",
+            "https://example.com:8443/file.bin",
+            "http://example.com/file.bin",
+        ] {
+            let mut req = add_request(&dir, false);
+            req.url = "https://example.com/file.bin".into();
+            req.headers = headers.clone();
+            let id = mgr.add(req);
+            mgr.set_url(id, target).unwrap();
+            let item = mgr.item(id).unwrap();
+            assert_eq!(item.url, target);
+            assert_eq!(
+                item.headers,
+                vec![("User-Agent".to_string(), "SwiftDL".to_string())],
+                "{target}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_manual_same_origin_url_change_keeps_all_headers() {
+        let (mgr, dir) = manager_with_settings("set-url-same", "nothing");
+        hold_queue(&mgr);
+        let headers = vec![
+            ("Cookie".to_string(), "sid=secret".to_string()),
+            ("Authorization".to_string(), "Bearer secret".to_string()),
+            (
+                "Proxy-Authorization".to_string(),
+                "Basic secret".to_string(),
+            ),
+            (
+                "Referer".to_string(),
+                "https://example.com/page".to_string(),
+            ),
+            ("User-Agent".to_string(), "SwiftDL".to_string()),
+        ];
+        let mut req = add_request(&dir, false);
+        req.url = "https://Example.com/file.bin".into();
+        req.headers = headers.clone();
+        let id = mgr.add(req);
+        mgr.set_url(id, "https://example.com:443/other/file.bin")
+            .unwrap();
+        let item = mgr.item(id).unwrap();
+        assert_eq!(item.headers, headers);
+        assert!(!same_origin("not a url", "https://example.com"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_busy_tick_interrupts_and_restores_only_the_unchanged_setting() {
+        let (mgr, dir) = manager_with_settings("tick-busy", "nothing");
+        hold_queue(&mgr);
+        let item = mgr.add(add_request(&dir, false));
+        let id = arm_countdown(&mgr, Action::Sleep, 60);
+        let mut g = mgr.inner.lock().unwrap();
+        g.items
+            .iter_mut()
+            .find(|i| i.id == item)
+            .unwrap()
+            .status = Status::Queued;
+        match tick_countdown_locked(&mut g, id) {
+            CountdownTick::Busy(Some((ended_id, restored))) => {
+                assert_eq!(ended_id, id);
+                assert_eq!(
+                    restored.expect("restored settings").when_done,
+                    "sleep"
+                );
+            }
+            _ => panic!("expected the busy countdown to be interrupted"),
+        }
+        assert!(g.countdown.is_none());
+        assert_eq!(g.settings.when_done, "sleep");
+        drop(g);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn going_clears_the_countdown_before_a_late_cancel() {
+        let (mgr, dir) = manager_with_settings("go", "nothing");
+        let id = arm_countdown(&mgr, Action::Shutdown, 1);
+        let tick = {
+            let mut g = mgr.inner.lock().unwrap();
+            tick_countdown_locked(&mut g, id)
+        };
+        assert!(matches!(tick, CountdownTick::Go));
+        assert!(mgr.inner.lock().unwrap().countdown.is_none());
+        assert!(!mgr.cancel_power(Some(id)), "too late once Go committed");
+        assert!(!mgr.cancel_power(None));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

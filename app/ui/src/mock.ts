@@ -166,6 +166,10 @@ declare global { interface Window { __video?: unknown } }
       emit("settings", { ...settings });
       schedule();
     },
+    cancel_power: ({ id } = {}) => {
+      emit("power", { id: id ?? 0, countdown: null });
+      return true;
+    },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
     phone_link: () => (settings.apiEnabled && settings.apiLan ? phoneReady() : { state: "off", url: null, qr: null }),
     connect_phone: () => { Object.assign(settings, { apiEnabled: true, apiLan: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" }); return phoneReady(); },

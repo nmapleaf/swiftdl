@@ -25,10 +25,11 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (Language::SimplifiedChinese, "download.unpackFailed") => "无法解压",
         (Language::SimplifiedChinese, "download.allFinished") => "所有下载已完成",
         (Language::SimplifiedChinese, "download.continue") => "将使用新链接继续下载",
-        (Language::SimplifiedChinese, "power.sleep") => "电脑将在几秒后进入睡眠。",
-        (Language::SimplifiedChinese, "power.shutdownSoon") => "电脑即将关机。",
+        (Language::SimplifiedChinese, "power.sleep") => {
+            "电脑将在 60 秒后进入睡眠，你可以在 SwiftDL 中取消。"
+        }
         (Language::SimplifiedChinese, "power.shutdown") => {
-            "电脑将在 60 秒后关机。要取消，请运行：shutdown /a"
+            "电脑将在 60 秒后关机，你可以在 SwiftDL 中取消。"
         }
         (_, "tray.open") => "Open SwiftDL",
         (_, "tray.quit") => "Quit SwiftDL",
@@ -39,9 +40,12 @@ pub fn text(language: Language, key: &'static str) -> &'static str {
         (_, "download.unpackFailed") => "Couldn't unpack",
         (_, "download.allFinished") => "Downloads finished",
         (_, "download.continue") => "Continuing with the new link",
-        (_, "power.sleep") => "Going to sleep in a few seconds.",
-        (_, "power.shutdownSoon") => "Shutting down soon.",
-        (_, "power.shutdown") => "Shutting down in 60 seconds. To cancel, run: shutdown /a",
+        (_, "power.sleep") => {
+            "Your computer goes to sleep in 60 seconds. You can cancel this in SwiftDL."
+        }
+        (_, "power.shutdown") => {
+            "Your computer shuts down in 60 seconds. You can cancel this in SwiftDL."
+        }
         _ => unreachable!("unknown native message: {key}"),
     }
 }
@@ -54,10 +58,7 @@ pub fn power_text(saved: &str, kind: &str) -> &'static str {
     if kind == "sleep" {
         return saved_text(saved, "power.sleep");
     }
-    #[cfg(windows)]
-    return saved_text(saved, "power.shutdown");
-    #[cfg(not(windows))]
-    return saved_text(saved, "power.shutdownSoon");
+    saved_text(saved, "power.shutdown")
 }
 
 pub fn unpacked_body(saved: &str, name: &str, directory: &str) -> String {
@@ -97,7 +98,6 @@ mod tests {
         "download.continue",
         "power.sleep",
         "power.shutdown",
-        "power.shutdownSoon",
     ];
 
     #[test]
@@ -141,13 +141,16 @@ mod tests {
     }
 
     #[test]
-    fn power_shutdown_matches_the_platform_command() {
+    fn power_messages_offer_a_60_second_cancel() {
         for saved in ["en", "zh-CN"] {
-            if cfg!(windows) {
-                assert!(power_text(saved, "shutdown").contains("shutdown /a"));
-            } else {
-                assert!(!power_text(saved, "shutdown").contains("shutdown /a"));
-                assert!(!power_text(saved, "shutdown").contains("60"));
+            for kind in ["sleep", "shutdown"] {
+                let message = power_text(saved, kind);
+                assert!(message.contains("60"), "{saved} {kind}: {message}");
+                assert!(
+                    message.to_lowercase().contains("cancel") || message.contains("取消"),
+                    "{saved} {kind}: {message}"
+                );
+                assert!(!message.contains("shutdown /a"), "{saved} {kind}: {message}");
             }
         }
     }

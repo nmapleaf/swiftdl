@@ -3,13 +3,14 @@
 
 import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
-import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, PhoneLink, AiSetup } from "./api";
+import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, PhoneLink, AiSetup, PowerEvent } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
 import type { Category } from "./util";
 import { normalizeLanguage, translate, localizedUpdateError, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 import { openUpdatePage } from "./update-open";
 import { expandPastedLinks, firstUrl, urlDisplayName } from "./links";
+import { createPowerState, applyPowerEvent, requestPowerCancel, type PowerUpdate } from "./power-dialog";
 
 let currentLanguage = "en";
 export const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(currentLanguage, key, values);
@@ -49,6 +50,7 @@ const appWindow = currentWindow();
 // Refresh visible dynamic UI without discarding dialog input or selections.
 function renderDynamicChrome() {
   renderOnboard();
+  renderWhenDoneBanner();
   // Do not show a completed operation's notification in a different language.
   $("toasts").querySelectorAll<HTMLElement>(".toast").forEach((el) => { if (el.dataset.language !== currentLanguage) el.remove(); });
   if (update) renderUpdate();
@@ -76,6 +78,7 @@ function renderDynamicChrome() {
   }
   if ($("dlg-playlist").open) { renderPlaylistControls(); renderPlaylistState(); }
   if ($("dlg-grab").open) { renderGrabHeader(); renderGrabControls(); renderGrabState(); }
+  if (powerState.active && $("dlg-power").open) renderPowerDialog();
 }
 const target = (e: Event) => e.target as HTMLElement;
 
@@ -445,6 +448,29 @@ function renderOnboard() {
   // rebuilding it on every poll replaced the button mid-click.
   if (card.dataset.html !== html) { card.innerHTML = html; card.dataset.html = html; }
 }
+// A one-shot power action is set: keep it visible while it is armed so it can
+// be cancelled before the next completion triggers it.
+function renderWhenDoneBanner() {
+  const card = $("when-done");
+  const choice = state.settings?.whenDone;
+  const show = choice === "close" || choice === "sleep" || choice === "shutdown";
+  card.hidden = !show;
+  if (!show) {
+    if (card.dataset.key) { delete card.dataset.key; card.innerHTML = ""; }
+    return;
+  }
+  const key = `${choice}:${currentLanguage}`;
+  if (card.dataset.key === key) return;
+  card.dataset.key = key;
+  card.innerHTML = `<span class="ob-icon">${icon("alert")}</span>
+    <span class="ob-text">${esc(t(`whenDone.banner.${choice}` as MessageKey))}</span>
+    <span class="ob-actions"><button type="button" class="link-btn" data-off>${esc(t("action.cancel"))}</button></span>`;
+}
+$("when-done").addEventListener("click", async (e) => {
+  if (!target(e).closest<HTMLElement>("[data-off]")) return;
+  await saveSettings({ ...settings(), whenDone: "nothing" });
+  renderWhenDoneBanner();
+});
 // One flow for every entry point: the banner, the empty state, the command
 // palette and each browser in Settings → Browser.
 const EXT_PAGE: Record<string, string> = { edge: "edge://extensions", brave: "brave://extensions", vivaldi: "vivaldi://extensions", firefox: "about:debugging" };
@@ -532,6 +558,7 @@ $("browser-list").addEventListener("click", (e) => { const b = target(e).closest
 function render() {
   if (state.selected != null && !byId(state.selected)) state.selected = null;
   for (const id of [...state.picked]) if (!byId(id)) state.picked.delete(id);
+  renderWhenDoneBanner();
   const list = renderList();
   renderNav();
   renderHeader(list);
@@ -933,18 +960,18 @@ function openComposer(incoming?: ComposerInput) {
   dlg.showModal();
   $("add-url").focus();
   if (incoming?.url) probe();
-  else readClip().then((u) => { if (u && !$("add-url").value) { $("add-url").value = u; $("add-url").select(); probe(); } });
 }
 // Opt-in: switching back to SwiftDL after copying a download link offers to download it.
 let lastClip = "";
 window.addEventListener("focus", async () => {
-  if (!state.settings?.watchClipboard || $("dlg-add").open || $("dlg-settings").open) return;
+  if (!state.settings?.watchClipboard || $("dlg-add").open || $("dlg-settings").open || $("dlg-power").open || powerState.active !== null) return;
   const u = await readClip();
   if (!u || u === lastClip) return;
   const file = /\.(zip|rar|7z|iso|exe|msi|dmg|pkg|deb|rpm|apk|mp4|mkv|mp3|flac|pdf|torrent)(\?|#|$)/i.test(u) || /^magnet:/i.test(u);
   if (!file && !(await invoke("is_media_url", { url: u }).catch(() => false))) return;
+  if ($("dlg-add").open || $("dlg-settings").open || $("dlg-power").open || powerState.active !== null) return;
   lastClip = u;
-  openComposer();
+  openComposer({ url: u });
 });
 const readClip = (): Promise<string | undefined> => (navigator.clipboard?.readText?.() || Promise.resolve("")).then(firstUrl).catch(() => undefined);
 function setState(kind: "idle" | "loading" | "error" | "done", msg = "") {
@@ -1271,10 +1298,10 @@ $("set-language").addEventListener("click", (e) => {
   renderLanguage();
   applyLanguage(setLanguage);
 });
-function renderWhenDone() {
+function renderWhenDoneChoice() {
   $("set-whendone").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setWhenDone));
 }
-$("set-whendone").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setWhenDone = b.dataset.v!; renderWhenDone(); } });
+$("set-whendone").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setWhenDone = b.dataset.v!; renderWhenDoneChoice(); } });
 // "Start at 02:00" means the next 02:00: tonight, or tomorrow if it has passed.
 function nextTime(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
@@ -1320,7 +1347,7 @@ function openSettings(tab = "general") {
   setSeed = s.seedUntil || "stop";
   renderSeed();
   setWhenDone = s.whenDone || "nothing";
-  renderWhenDone();
+  renderWhenDoneChoice();
   setStartAt = s.startAt || 0;
   renderStartAt();
   setDir = s.downloadDir; $("set-dir").textContent = setDir;
@@ -1596,6 +1623,48 @@ $("form-settings").addEventListener("submit", async (e) => {
   toast(t("settings.saved"), "ok");
 });
 
+// ---------- power countdown ----------
+const powerState = createPowerState();
+function renderPowerDialog() {
+  const active = powerState.active;
+  if (!active) return;
+  const base = active.action === "sleep" ? "power.sleepCountdown" : "power.shutdownCountdown";
+  $("power-title").textContent = t(pluralKey(base, active.left), { count: active.left });
+}
+function applyPowerUpdate(update: PowerUpdate) {
+  const dlg = $("dlg-power");
+  if (update.render) renderPowerDialog();
+  if (update.cancelDisabled !== null) {
+    const button = dlg.querySelector<HTMLButtonElement>('button[value="cancel"]');
+    if (button) button.disabled = update.cancelDisabled;
+  }
+  if (update.close && dlg.open) dlg.close("over");
+  if (update.open && !dlg.open) {
+    dlg.returnValue = "";
+    dlg.showModal();
+  }
+  if (update.toast === "cancelled") toast(t("power.cancelled"), "ok");
+  if (update.toast === "failed") toast(t("power.cancelFailed"), "err");
+}
+function showPower(ev: PowerEvent) {
+  applyPowerUpdate(applyPowerEvent(powerState, ev));
+}
+function requestCancelPower() {
+  return requestPowerCancel(
+    powerState,
+    (id) => invoke("cancel_power", { id }),
+    applyPowerUpdate,
+  );
+}
+$("dlg-power").querySelector("form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  void requestCancelPower();
+});
+$("dlg-power").addEventListener("cancel", (e) => {
+  e.preventDefault();
+  void requestCancelPower();
+});
+
 // ---------- data ----------
 function ingest(items: Item[]) {
   state.items = items;
@@ -1790,15 +1859,17 @@ async function boot() {
     if (previous) {
       setWhenDone = unchangedDraft(previous.whenDone, setWhenDone, e.payload.whenDone, open);
       setStartAt = unchangedDraft(previous.startAt, setStartAt, e.payload.startAt, open);
-      if (open) { renderWhenDone(); renderStartAt(); }
+      if (open) { renderWhenDoneChoice(); renderStartAt(); }
     }
     state.settings = e.payload;
+    renderWhenDoneBanner();
     // Never rebuild an open form here: queue events must not discard any draft.
     applyLanguage(language);
     setLanguage = language;
     renderLanguage();
   });
   await listen("incoming", () => invoke("get_state").then((s) => { state.pending.push(...s.pending); nextPending(); }));
+  await listen("power", (e) => showPower(e.payload));
   setInterval(() => {
     if (!state.items.some((i) => i.status === "downloading")) {
       state.totalHist.push(0);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, localizedUpdateError, messages, draftLanguage, unchangedDraft, pluralKey, type MessageKey } from "./i18n.js";
+import { createPowerState, applyPowerEvent, requestPowerCancel, type PowerUpdate } from "./power-dialog.js";
 
 test("English is the default and unknown or legacy values fall back safely", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -151,6 +152,196 @@ test("English count messages retain singular and plural forms", () => {
   assert.equal(translate("zh-CN", "action.delete"), "删除");
   assert.equal(translate("en", "delete.manyLiveText", { live: 1, count: 3 }), "1 still running or waiting will stop and their partial data will be deleted. The rest will be removed from SwiftDL.");
   assert.equal(translate("zh-CN", "delete.manyLiveText", { live: 1, count: 3 }), "1 个仍在运行或等待的下载将停止，其已下载的未完成数据将被删除。其余下载将从 SwiftDL 中移除。");
+});
+
+test("when-done banners and the power countdown have bilingual messages", () => {
+  const keys = [
+    "whenDone.banner.close", "whenDone.banner.sleep", "whenDone.banner.shutdown",
+    "power.countdownBody", "power.cancelled", "power.cancelFailed",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.ok(messages.en["settings.whenDoneHint"].includes("60"));
+  assert.ok(messages["zh-CN"]["settings.whenDoneHint"].includes("60"));
+  assert.equal(translate("en", pluralKey("power.sleepCountdown", 1), { count: 1 }), "Going to sleep in 1 second");
+  assert.equal(translate("en", pluralKey("power.sleepCountdown", 2), { count: 2 }), "Going to sleep in 2 seconds");
+  assert.equal(translate("en", pluralKey("power.shutdownCountdown", 1), { count: 1 }), "Shutting down in 1 second");
+  assert.equal(translate("en", pluralKey("power.shutdownCountdown", 45), { count: 45 }), "Shutting down in 45 seconds");
+  assert.equal(translate("zh-CN", pluralKey("power.sleepCountdown", 45), { count: 45 }), "将在 45 秒后进入睡眠");
+  assert.equal(translate("zh-CN", pluralKey("power.shutdownCountdown", 45), { count: 45 }), "将在 45 秒后关机");
+});
+
+test("power dialog: interleaved generations never cancel a newer countdown", () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  const events = [
+    { id: 1, countdown: { action: "shutdown" as const, left: 60 } },
+    { id: 1, countdown: null },
+    { id: 2, countdown: { action: "sleep" as const, left: 60 } },
+    { id: 2, countdown: null },
+    { id: 3, countdown: { action: "shutdown" as const, left: 60 } },
+    // Late packets from older generations must be ignored.
+    { id: 1, countdown: null },
+    { id: 2, countdown: { action: "sleep" as const, left: 30 } },
+    { id: 3, countdown: { action: "shutdown" as const, left: 60 } },
+  ];
+  for (const event of events) apply(applyPowerEvent(state, event));
+  assert.equal(state.active?.id, 3);
+  assert.equal(state.active?.left, 60);
+  assert.equal(state.maxEndedId, 2);
+  assert.equal(state.cancellingId, null);
+  assert.equal(updates.filter((u) => u.close).length, 2, "only generations 1 and 2 closed");
+  const opens = updates.filter((u) => u.open);
+  assert.equal(opens.length, 3);
+  for (const open of opens) {
+    assert.equal(open.cancelDisabled, false, "each new generation re-enables the button");
+  }
+  assert.equal(updates.at(-1)?.render, false, "a stale duplicate tick is ignored");
+});
+
+test("power dialog: a countdown tick during a pending cancel does not duplicate it", async () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  apply(applyPowerEvent(state, { id: 4, countdown: { action: "shutdown", left: 10 } }));
+  const calls: number[] = [];
+  let resolveCancel!: (cancelled: boolean) => void;
+  const pending = requestPowerCancel(
+    state,
+    (id) => {
+      calls.push(id);
+      return new Promise<boolean>((resolve) => { resolveCancel = resolve; });
+    },
+    apply,
+  );
+  assert.equal(state.cancellingId, 4);
+  assert.equal(updates.at(-1)?.cancelDisabled, true);
+  apply(applyPowerEvent(state, { id: 4, countdown: { action: "shutdown", left: 9 } }));
+  assert.equal(state.active?.left, 9);
+  assert.equal(updates.at(-1)?.render, true);
+  assert.equal(updates.at(-1)?.cancelDisabled, true, "button stays disabled while cancelling");
+  await requestPowerCancel(state, async () => true, apply);
+  assert.deepEqual(calls, [4], "a second click does not send another cancel");
+  resolveCancel(true);
+  await pending;
+  assert.equal(state.active, null);
+  assert.equal(state.cancellingId, null);
+  assert.equal(state.maxEndedId, 4);
+  assert.equal(updates.at(-1)?.close, true);
+  assert.equal(updates.at(-1)?.toast, "cancelled");
+  assert.equal(updates.at(-1)?.cancelDisabled, false);
+});
+
+test("power dialog: an IPC failure keeps the countdown and allows a retry", async () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  apply(applyPowerEvent(state, { id: 7, countdown: { action: "sleep", left: 12 } }));
+  let calls = 0;
+  await requestPowerCancel(
+    state,
+    async (id) => {
+      calls++;
+      assert.equal(id, 7);
+      throw new Error("ipc failed");
+    },
+    apply,
+  );
+  assert.equal(calls, 1);
+  assert.equal(state.maxEndedId, 0, "failed cancel does not end the generation");
+  assert.equal(state.active?.id, 7);
+  assert.equal(state.active?.left, 12);
+  assert.equal(state.cancellingId, null);
+  const failed = updates.at(-1)!;
+  assert.equal(failed.close, false);
+  assert.equal(failed.toast, "failed");
+  assert.equal(failed.cancelDisabled, false);
+
+  apply(applyPowerEvent(state, { id: 7, countdown: { action: "sleep", left: 11 } }));
+  assert.equal(state.active?.left, 11);
+  assert.equal(updates.at(-1)?.render, true);
+
+  await requestPowerCancel(state, async () => true, apply);
+  assert.equal(state.active, null);
+  assert.equal(state.maxEndedId, 7);
+  assert.equal(state.cancellingId, null);
+  assert.equal(updates.at(-1)?.close, true);
+  assert.equal(updates.at(-1)?.toast, "cancelled");
+});
+
+test("power dialog: a Go result closes without a toast and a confirmed cancel toasts", async () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  apply(applyPowerEvent(state, { id: 9, countdown: { action: "shutdown", left: 1 } }));
+  await requestPowerCancel(state, async () => false, apply);
+  assert.equal(updates.at(-1)?.close, true);
+  assert.equal(updates.at(-1)?.toast, null);
+  assert.equal(state.active, null);
+  assert.equal(state.maxEndedId, 9);
+  assert.equal(state.cancellingId, null);
+
+  apply(applyPowerEvent(state, { id: 10, countdown: { action: "shutdown", left: 5 } }));
+  await requestPowerCancel(state, async () => true, apply);
+  assert.equal(updates.at(-1)?.close, true);
+  assert.equal(updates.at(-1)?.toast, "cancelled");
+  assert.equal(state.active, null);
+  assert.equal(state.maxEndedId, 10);
+  assert.equal(state.cancellingId, null);
+});
+
+test("power dialog: a stale cancelled result does not toast or close a newer generation", async () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  apply(applyPowerEvent(state, { id: 11, countdown: { action: "shutdown", left: 30 } }));
+  let resolveCancel!: (cancelled: boolean) => void;
+  const pending = requestPowerCancel(
+    state,
+    () => new Promise<boolean>((resolve) => { resolveCancel = resolve; }),
+    apply,
+  );
+  assert.equal(state.cancellingId, 11);
+  apply(applyPowerEvent(state, { id: 11, countdown: null }));
+  const afterEnd = state.active;
+  assert.equal(afterEnd, null);
+  apply(applyPowerEvent(state, { id: 12, countdown: { action: "sleep", left: 60 } }));
+  assert.equal(state.active?.id, 12);
+  resolveCancel(true);
+  await pending;
+  const last = updates.at(-1)!;
+  assert.equal(last.toast, null);
+  assert.equal(last.close, false);
+  assert.equal(state.active?.id, 12);
+  assert.equal(state.active?.left, 60);
+  assert.equal(state.cancellingId, null);
+});
+
+test("power dialog: a stale cancel error does not toast over a newer generation", async () => {
+  const state = createPowerState();
+  const updates: PowerUpdate[] = [];
+  const apply = (update: PowerUpdate) => { updates.push(update); };
+  apply(applyPowerEvent(state, { id: 21, countdown: { action: "shutdown", left: 30 } }));
+  let rejectCancel!: (error: Error) => void;
+  const pending = requestPowerCancel(
+    state,
+    () => new Promise<boolean>((_, reject) => { rejectCancel = reject; }),
+    apply,
+  );
+  apply(applyPowerEvent(state, { id: 21, countdown: null }));
+  apply(applyPowerEvent(state, { id: 22, countdown: { action: "sleep", left: 60 } }));
+  rejectCancel(new Error("late ipc failure"));
+  await pending;
+  const last = updates.at(-1)!;
+  assert.equal(last.toast, null);
+  assert.equal(last.close, false);
+  assert.equal(state.active?.id, 22);
+  assert.equal(state.active?.left, 60);
+  assert.equal(state.cancellingId, null);
 });
 
 test("update progress and yt-dlp recovery notes have matching bilingual messages", () => {

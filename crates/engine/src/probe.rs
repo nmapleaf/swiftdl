@@ -1,9 +1,10 @@
 //! Probing: one small request that tells us how big the file is, whether the
 //! server supports byte ranges (i.e. we can split it), and what to call it.
 
-use anyhow::{Context, Result, bail};
+use crate::download::{Client, get_following_redirects, origin};
+use anyhow::{Result, bail};
 use percent_encoding::percent_decode_str;
-use reqwest::{Client, StatusCode, header};
+use reqwest::{StatusCode, header};
 
 #[derive(Debug, Clone)]
 pub struct RemoteFile {
@@ -38,26 +39,18 @@ fn direct_url(url: &str) -> String {
 /// range support and gives the size. A `200` means the server ignored the
 /// range, so we must download in a single stream.
 pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> Result<RemoteFile> {
-    let url = &direct_url(url);
-    let mut resp = client
-        .get(url)
-        .headers(headers.clone())
-        .header(header::RANGE, "bytes=0-0")
-        .send()
-        .await
-        .with_context(|| format!("could not connect to {url}"))?;
+    let target_url = direct_url(url);
+    let trusted = [origin(url)];
+    let mut resp =
+        get_following_redirects(client, &target_url, headers, &trusted, Some("bytes=0-0"))
+            .await?;
 
     // Some endpoints reject `Range: bytes=0-0` even though a plain GET succeeds.
     if matches!(
         resp.status(),
         StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
     ) {
-        resp = client
-            .get(url)
-            .headers(headers.clone())
-            .send()
-            .await
-            .with_context(|| format!("could not connect to {url}"))?;
+        resp = get_following_redirects(client, &target_url, headers, &trusted, None).await?;
     }
 
     let status = resp.status();
