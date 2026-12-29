@@ -3846,6 +3846,22 @@ fn read_progress(stdout: impl std::io::Read, progress: &Progress, note: &Note) {
     }
 }
 
+/// Whether `candidate_name` is a partial file that `cleanup` removes for a
+/// download saved as `base_name` in the same directory.
+pub fn is_temp_file_for(candidate_name: &str, base_name: &str) -> bool {
+    let partial = candidate_name.ends_with(".part")
+        || candidate_name.ends_with(".ytdl")
+        || candidate_name.contains(".part-Frag");
+    if !partial {
+        return false;
+    }
+    let stem = Path::new(base_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    candidate_name.starts_with(base_name) || candidate_name.starts_with(&format!("{stem}.f"))
+}
+
 /// Removes yt-dlp's partial files for a download that was cancelled.
 pub fn cleanup(dest: &Path) {
     remove_owned_work_dir(dest);
@@ -3855,17 +3871,12 @@ pub fn cleanup(dest: &Path) {
     ) else {
         return;
     };
-    let stem = dest
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        let partial = n.ends_with(".part") || n.ends_with(".ytdl") || n.contains(".part-Frag");
-        if partial && (n.starts_with(&name) || n.starts_with(&format!("{stem}.f"))) {
+        if is_temp_file_for(&n, &name) {
             let _ = std::fs::remove_file(e.path());
         }
     }

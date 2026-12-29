@@ -156,6 +156,7 @@ export interface Commands {
   pause: [Ids, void];
   resume: [Ids, void];
   remove: [Ids & { deleteFiles: boolean }, void];
+  rename_download: [{ id: number; filename: string }, Item];
   open_file: [{ id: number }, void];
   open_folder: [{ id: number }, void];
   set_settings: [{ settings: Settings }, void];

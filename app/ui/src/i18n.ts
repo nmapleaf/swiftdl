@@ -417,6 +417,18 @@ const en = {
   "action.removeCount": "Remove {count}…",
   "action.remove": "Remove",
   "action.removeEllipsis": "Remove…",
+  "action.rename": "Rename",
+  "action.renameEllipsis": "Rename…",
+  "rename.title": "Rename file",
+  "rename.fileName": "File name",
+  "rename.errNotFound": "Download not found",
+  "rename.errNotFinished": "Only finished downloads can be renamed",
+  "rename.errEmpty": "File name is empty",
+  "rename.errInvalid": "That name can't be used",
+  "rename.errMissing": "The file is no longer at its saved location",
+  "rename.errExists": "A file with that name already exists",
+  "rename.errFolderInUse": "Another download uses a file inside this folder",
+  "rename.errFailed": "Couldn't rename the file: {error}",
   "action.cancelDownload": "Cancel download",
   "action.cancelDownloadEllipsis": "Cancel download…",
   "action.downloadNext": "Download next",
@@ -983,6 +995,18 @@ const zhCN: Catalog = {
   "action.removeCount": "移除 {count} 项…",
   "action.remove": "移除",
   "action.removeEllipsis": "移除…",
+  "action.rename": "重命名",
+  "action.renameEllipsis": "重命名…",
+  "rename.title": "重命名文件",
+  "rename.fileName": "文件名",
+  "rename.errNotFound": "未找到该下载",
+  "rename.errNotFinished": "只能重命名已完成的下载",
+  "rename.errEmpty": "文件名不能为空",
+  "rename.errInvalid": "无法使用该文件名",
+  "rename.errMissing": "文件已不在原来的保存位置",
+  "rename.errExists": "同名文件已存在",
+  "rename.errFolderInUse": "其他下载任务正在使用此文件夹中的文件",
+  "rename.errFailed": "无法重命名文件：{error}",
   "action.cancelDownload": "取消下载",
   "action.cancelDownloadEllipsis": "取消下载…",
   "action.downloadNext": "下一个下载",
@@ -1147,6 +1171,27 @@ export function localizedUpdateError(language: string, error: string): string {
   const version = /update-version-changed:(\S+)/.exec(error);
   if (version) return translate(language, "update.versionChanged", { version: version[1] });
   return error;
+}
+export function localizedRenameError(language: string, error: unknown): string {
+  const message = String(error);
+  switch (message) {
+    case "Download not found": return translate(language, "rename.errNotFound");
+    case "Only finished downloads can be renamed": return translate(language, "rename.errNotFinished");
+    case "File name is empty": return translate(language, "rename.errEmpty");
+    case "That name can't be used": return translate(language, "rename.errInvalid");
+    case "The file is no longer at its saved location": return translate(language, "rename.errMissing");
+    case "A file with that name already exists": return translate(language, "rename.errExists");
+    case "Another download uses a file inside this folder": return translate(language, "rename.errFolderInUse");
+    default: {
+      const prefix = "Couldn't rename the file: ";
+      if (message.startsWith(prefix)) return translate(language, "rename.errFailed", { error: message.slice(prefix.length) });
+      return message;
+    }
+  }
+}
+export function renameSelectionEnd(filename: string): number {
+  const dot = filename.lastIndexOf(".");
+  return dot <= 0 ? filename.length : dot;
 }
 export function pluralKey<K extends MessageKey & `${string}Plural`>(key: K extends `${infer Base}Plural` ? Base : never, count: number): MessageKey {
   return count === 1 ? key : `${key}Plural`;

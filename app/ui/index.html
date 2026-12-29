@@ -318,6 +318,15 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-rename" class="modal confirm rename" aria-labelledby="rename-title">
+    <form method="dialog" id="form-rename">
+      <h3 id="rename-title" data-i18n="rename.title">Rename file</h3>
+      <input id="rename-name" data-i18n-aria-label="rename.fileName" aria-label="File name" autocomplete="off" spellcheck="false">
+      <p id="rename-error" class="rename-error" role="alert" hidden></p>
+      <div class="confirm-foot"><button type="button" value="cancel" class="btn" id="rename-cancel" data-i18n="action.cancel">Cancel</button><button type="submit" class="btn primary" id="rename-ok" data-i18n="action.rename">Rename</button></div>
+    </form>
+  </dialog>
+
   <dialog id="dlg-ai" class="modal confirm phone ai">
     <form method="dialog">
       <h3 data-i18n="dialog.aiAssistants">AI assistants</h3>

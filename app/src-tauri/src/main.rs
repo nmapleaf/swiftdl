@@ -202,6 +202,7 @@ fn main() {
             commands::pause,
             commands::resume,
             commands::remove,
+            commands::rename_download,
             commands::open_file,
             commands::open_folder,
             commands::set_settings,

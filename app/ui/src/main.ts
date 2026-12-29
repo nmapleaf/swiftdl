@@ -7,11 +7,12 @@ import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, UpdateSnapshot, PhoneLink, AiSetup, PowerEvent } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
 import type { Category } from "./util";
-import { normalizeLanguage, translate, localizedUpdateError, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
+import { normalizeLanguage, translate, localizedUpdateError, localizedRenameError, renameSelectionEnd, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 import { openUpdatePage } from "./update-open";
 import { normalizeUpdateInterval, deriveSettingsUpdate, updateSettingsDraft, installBusy, acceptUpdateSnapshot, stashUpdateSnapshot, drainPendingUpdate, phaseAfterPendingUpdate, type UpdatePhase, type UpdateCheck, type SettingsUpdateStatus, type SettingsUpdateAction, type UpdateInterval } from "./update-state";
 import { expandPastedLinks, firstUrl, urlDisplayName } from "./links";
+import { renameShortcutTarget, shouldResetRenameOnClose, replaceRenamedItem, resolveRenamableItem } from "./rename";
 import { createPowerState, applyPowerEvent, requestPowerCancel, type PowerUpdate } from "./power-dialog";
 
 let currentLanguage = "en";
@@ -75,6 +76,7 @@ function renderDynamicChrome() {
     renderPalette();
   }
   if ($("dlg-delete").open) renderDelete(false);
+  if ($("dlg-rename").open && renameRawError !== null) showRenameError(renameRawError);
   if ($("dlg-add").open) {
     renderChips();
     setState(add.kind, add.kind === "error" ? t(add.errorKey, { error: add.error }) : "");
@@ -367,7 +369,7 @@ function renderInspector() {
   const it = byId(state.selected);
   if (!it) { panel.hidden = true; insKey = null; return; }
   panel.hidden = false;
-  const key = `${it.id}:${it.status}:${currentLanguage}`;
+  const key = `${it.id}:${it.status}:${currentLanguage}:${it.filename}:${it.category || catOf(it.filename)}`;
   const dl = it.status === "downloading";
   if (insKey !== key) {
     insKey = key;
@@ -593,6 +595,72 @@ function toggle(it: Item | null | undefined) {
   if (!it || it.status === "completed") return;
   if (isActive(it)) pause([it.id]); else resume([it.id]);
 }
+const canRename = (it: Item | null | undefined): it is Item => !!it && it.status === "completed";
+let renameId: number | null = null;
+let renameSeq = 0;
+let renameBusy = false;
+let renameRawError: string | null = null;
+function showRenameError(raw: string | null) {
+  renameRawError = raw;
+  const el = $("rename-error");
+  el.textContent = raw === null ? "" : localizedRenameError(currentLanguage, raw);
+  el.hidden = raw === null;
+}
+function askRename(it: Item) {
+  const latest = resolveRenamableItem(state.items, it.id);
+  if (!latest || !canRename(latest)) return;
+  hideMenu();
+  renameId = latest.id;
+  renameSeq += 1;
+  renameBusy = false;
+  const input = $("rename-name") as HTMLInputElement;
+  input.value = latest.filename;
+  input.readOnly = false;
+  showRenameError(null);
+  ($("rename-ok") as HTMLButtonElement).disabled = false;
+  $("dlg-rename").showModal();
+  input.focus();
+  input.setSelectionRange(0, renameSelectionEnd(latest.filename));
+}
+$("rename-cancel").addEventListener("click", () => $("dlg-rename").close());
+$("rename-name").addEventListener("input", () => { if (renameRawError !== null) showRenameError(null); });
+$("form-rename").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (renameBusy || renameId == null) return;
+  const seq = ++renameSeq;
+  const id = renameId;
+  const input = $("rename-name") as HTMLInputElement;
+  const filename = input.value;
+  renameBusy = true;
+  input.readOnly = true;
+  ($("rename-ok") as HTMLButtonElement).disabled = true;
+  try {
+    const updated = await invoke("rename_download", { id, filename });
+    if (seq !== renameSeq || !$("dlg-rename").open) return;
+    replaceRenamedItem(state.items, updated);
+    $("dlg-rename").close();
+    render();
+  } catch (error) {
+    if (seq !== renameSeq || !$("dlg-rename").open) return;
+    input.readOnly = false;
+    showRenameError(String(error));
+    input.focus();
+  } finally {
+    if (seq === renameSeq) {
+      renameBusy = false;
+      ($("rename-ok") as HTMLButtonElement).disabled = false;
+    }
+  }
+});
+$("dlg-rename").addEventListener("close", () => {
+  if (!shouldResetRenameOnClose($("dlg-rename").open)) return;
+  renameSeq += 1;
+  renameBusy = false;
+  renameId = null;
+  renameRawError = null;
+  ($("rename-name") as HTMLInputElement).readOnly = false;
+  ($("rename-ok") as HTMLButtonElement).disabled = false;
+});
 function askDelete(it: Item | null | undefined) {
   if (!it) return;
   deleteContext = [it];
@@ -703,6 +771,7 @@ function itemMenu(it: Item, x: number, y: number, above = false) {
   showMenuAt(x, y, { kind: "item", item: it, above }, [
     { icon: "open", label: t("common.open"), keys: ["Enter"], enabled: it.status === "completed", run: () => act("open", it) },
     { icon: "folder", label: t("action.showFolder"), keys: ["O"], run: () => act("folder", it) },
+    ...(canRename(it) ? [{ icon: "pencil", label: t("action.renameEllipsis"), keys: ["F2"], run: () => askRename(it) }] : []),
     "-",
     isActive(it) ? { icon: "pause", label: t("action.pause"), keys: ["Space"], run: () => pause([it.id]) }
       : { icon: it.status === "error" ? "retry" : "play", label: t(it.status === "error" ? "action.retry" : "action.resume"), keys: ["Space"], enabled: it.status !== "completed", run: () => resume([it.id]) },
@@ -824,6 +893,7 @@ document.addEventListener("keydown", (e) => {
   else if (mod && k === ",") { e.preventDefault(); openSettings(); }
   else if (mod && k.toLowerCase() === "a") { e.preventDefault(); state.picked = new Set(orderIds()); render(); }
   else if (mod) return;
+  else if (k === "F2") { const target = renameShortcutTarget(!$("menu").hidden, menuContext, chosen(), state.items); if (target) { e.preventDefault(); askRename(target); } }
   else if ((k === "ArrowDown" || k === "j") && !selecting) { e.preventDefault(); move(1); }
   else if ((k === "ArrowUp" || k === "k") && !selecting) { e.preventDefault(); move(-1); }
   else if (k === " ") { if (it) { e.preventDefault(); toggle(it); } }

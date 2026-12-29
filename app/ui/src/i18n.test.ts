@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, localizedUpdateError, messages, draftLanguage, unchangedDraft, pluralKey, type MessageKey } from "./i18n.js";
+import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, translate, localizedUpdateError, localizedRenameError, renameSelectionEnd, messages, draftLanguage, unchangedDraft, pluralKey, type MessageKey } from "./i18n.js";
 import { createPowerState, applyPowerEvent, requestPowerCancel, type PowerUpdate } from "./power-dialog.js";
+import { catOf, defaultCategories } from "./util.js";
+import { renameShortcutTarget, shouldResetRenameOnClose, replaceRenamedItem, renameNameError, resolveRenamableItem } from "./rename.js";
 
 test("English is the default and unknown or legacy values fall back safely", () => {
   assert.equal(DEFAULT_LANGUAGE, "en");
@@ -152,6 +154,111 @@ test("English count messages retain singular and plural forms", () => {
   assert.equal(translate("zh-CN", "action.delete"), "删除");
   assert.equal(translate("en", "delete.manyLiveText", { live: 1, count: 3 }), "1 still running or waiting will stop and their partial data will be deleted. The rest will be removed from SwiftDL.");
   assert.equal(translate("zh-CN", "delete.manyLiveText", { live: 1, count: 3 }), "1 个仍在运行或等待的下载将停止，其已下载的未完成数据将被删除。其余下载将从 SwiftDL 中移除。");
+});
+
+test("rename messages and localizedRenameError cover every backend error in both languages", () => {
+  const keys = [
+    "action.rename", "action.renameEllipsis", "rename.title", "rename.fileName",
+    "rename.errNotFound", "rename.errNotFinished", "rename.errEmpty", "rename.errInvalid",
+    "rename.errMissing", "rename.errExists", "rename.errFolderInUse", "rename.errFailed",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+  }
+  const cases: Array<[unknown, string, string]> = [
+    ["Download not found", "Download not found", "未找到该下载"],
+    ["Only finished downloads can be renamed", "Only finished downloads can be renamed", "只能重命名已完成的下载"],
+    ["File name is empty", "File name is empty", "文件名不能为空"],
+    ["That name can't be used", "That name can't be used", "无法使用该文件名"],
+    ["The file is no longer at its saved location", "The file is no longer at its saved location", "文件已不在原来的保存位置"],
+    ["A file with that name already exists", "A file with that name already exists", "同名文件已存在"],
+    ["Another download uses a file inside this folder", "Another download uses a file inside this folder", "其他下载任务正在使用此文件夹中的文件"],
+    ["Couldn't rename the file: Access is denied", "Couldn't rename the file: Access is denied", "无法重命名文件：Access is denied"],
+  ];
+  for (const [raw, en, zh] of cases) {
+    assert.equal(localizedRenameError("en", raw), en);
+    assert.equal(localizedRenameError("zh-CN", raw), zh);
+    assert.equal(localizedRenameError("fr", raw), en, "unknown language falls back to English");
+  }
+  assert.equal(localizedRenameError("zh-CN", "network offline"), "network offline");
+  assert.equal(localizedRenameError("en", new Error("disk full")), "Error: disk full");
+  assert.equal(translate("zh-CN", "action.rename"), "重命名");
+  assert.equal(translate("zh-CN", "action.renameEllipsis"), "重命名…");
+});
+
+test("renameSelectionEnd selects the stem without extensions or dotfile prefixes", () => {
+  assert.equal(renameSelectionEnd("photo.jpg"), 5);
+  assert.equal(renameSelectionEnd("archive.tar.gz"), "archive.tar".length);
+  assert.equal(renameSelectionEnd(".gitignore"), ".gitignore".length);
+  assert.equal(renameSelectionEnd("no-extension"), "no-extension".length);
+  assert.equal(renameSelectionEnd(""), 0);
+});
+
+test("catOf treats leading-dot-only hidden names as extensionless like Rust", () => {
+  assert.equal(catOf(".mp3"), "Other");
+  assert.equal(catOf(".gitignore"), "Other");
+  assert.equal(catOf("song.mp3", defaultCategories()), "Music");
+  assert.equal(catOf(".config.mp3", defaultCategories()), "Music");
+});
+
+test("rename shortcut target prefers a single-item menu and respects selection and latest list", () => {
+  const done = { id: 1, status: "completed" };
+  const otherDone = { id: 2, status: "completed" };
+  const paused = { id: 3, status: "paused" };
+  const all = [done, otherDone, paused];
+  assert.equal(renameShortcutTarget(true, { kind: "item", item: done }, [otherDone], all), done);
+  assert.equal(renameShortcutTarget(true, { kind: "item", item: paused }, [done], all), null);
+  assert.equal(renameShortcutTarget(true, { kind: "many" }, [done, otherDone], all), null);
+  assert.equal(renameShortcutTarget(true, { kind: "many", item: undefined }, [done], all), null);
+  assert.equal(renameShortcutTarget(true, { kind: "limit" }, [done], all), null);
+  assert.equal(renameShortcutTarget(true, null, [done], all), null);
+  assert.equal(renameShortcutTarget(false, null, [done], all), done);
+  assert.equal(renameShortcutTarget(false, null, [], all), null);
+  assert.equal(renameShortcutTarget(false, null, [done, otherDone], all), null);
+  assert.equal(renameShortcutTarget(false, null, [paused], all), null);
+  // Item removed from the list after the menu opened: never open for the stale object.
+  assert.equal(renameShortcutTarget(true, { kind: "item", item: done }, [], all.filter((i) => i.id !== done.id)), null);
+  // Item changed status after the menu opened: use latest state and refuse.
+  const latestPaused = { id: 1, status: "paused" };
+  assert.equal(renameShortcutTarget(true, { kind: "item", item: done }, [done], [latestPaused]), null);
+  // Fresh object from the list is returned instead of a stale menuContext reference.
+  const renamed = { id: 1, status: "completed" };
+  assert.equal(renameShortcutTarget(true, { kind: "item", item: done }, [], [renamed]), renamed);
+});
+
+test("mock rename name validator rejects FEFF device names and invisible format characters", () => {
+  // mock.ts delegates its rename name validation to renameNameError.
+  assert.equal(renameNameError("\u{FEFF}CON.txt"), "That name can't be used");
+  assert.equal(renameNameError("\u{feff}con.txt"), "That name can't be used");
+  assert.equal(renameNameError("\u{FEFF}plain.txt"), "That name can't be used");
+  assert.equal(renameNameError("\u{202E}CON.txt"), "That name can't be used");
+  assert.equal(renameNameError("\u{2066}plain.txt"), "That name can't be used");
+  assert.equal(renameNameError("\u{00AD}plain.txt"), "That name can't be used");
+  assert.equal(renameNameError("ok.txt"), null);
+  assert.equal(renameNameError("   "), "File name is empty");
+});
+
+test("resolveRenamableItem re-reads the latest item by id", () => {
+  const latest = { id: 7, status: "completed", filename: "new-name.mp4" };
+  assert.equal(resolveRenamableItem([latest], 7), latest);
+  assert.equal(resolveRenamableItem([latest], 7)?.filename, "new-name.mp4");
+  assert.equal(resolveRenamableItem([], 7), null, "removed item resolves to null");
+  assert.equal(resolveRenamableItem([{ id: 7, status: "paused", filename: "new-name.mp4" }], 7), null);
+});
+
+test("rename close guard and replacement never reset a reopened dialog or resurrect removed items", () => {
+  assert.equal(shouldResetRenameOnClose(true), false);
+  assert.equal(shouldResetRenameOnClose(false), true);
+  const a = { id: 1, filename: "a.bin" };
+  const b = { id: 2, filename: "b.bin" };
+  const items = [a, b];
+  const updated = { ...a, filename: "renamed.bin" };
+  assert.equal(replaceRenamedItem(items, updated), true);
+  assert.deepEqual(items.map((i) => i.filename), ["renamed.bin", "b.bin"]);
+  const gone = { id: 99, filename: "gone.bin" };
+  assert.equal(replaceRenamedItem(items, gone), false);
+  assert.deepEqual(items.map((i) => i.id), [1, 2], "a late reply must not re-insert a removed download");
 });
 
 test("when-done banners and the power countdown have bilingual messages", () => {

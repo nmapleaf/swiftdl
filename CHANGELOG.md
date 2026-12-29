@@ -7,6 +7,7 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Finished downloads can be renamed from their right-click menu or with `F2`, updating the file or folder on disk and its category (#100).
 - The main window's size, position and maximized state are remembered across restarts in `window.json`, guarded against off-screen monitors and minimum-size violations (#106).
 - The tray keeps checking for SwiftDL updates in the background; Settings adds an automatic check toggle and check interval, and switches the update button to install and restart (or get it) when a release is available.
 - Plain HTTP downloads, direct media downloads and streams share the same global `SpeedLimiter` token bucket; BitTorrent sessions are limited independently through `librqbit` (minimum 16 KiB/s), and `yt-dlp` processes follow the configured limit independently (a running `yt-dlp` picks up a changed limit on its next start) (#93).

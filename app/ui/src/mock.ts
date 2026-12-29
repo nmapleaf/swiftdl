@@ -4,6 +4,7 @@
 // In the real app this file does nothing.
 import type { Item, Settings, Status, Commands, UpdateInfo, UpdateSnapshot } from "./api";
 import { catOf, catDir, defaultCategories } from "./util";
+import { renameNameError } from "./rename";
 
 declare global { interface Window { __video?: unknown } }
 
@@ -160,6 +161,23 @@ declare global { interface Window { __video?: unknown } }
     pause: ({ ids }) => items.filter((i) => ids.includes(i.id) && ["downloading", "queued"].includes(i.status)).forEach((i) => { i.status = "paused"; i.speed = 0; }),
     resume: ({ ids }) => { items.filter((i) => ids.includes(i.id) && ["paused", "error"].includes(i.status)).forEach((i) => { i.status = "queued"; i.error = null; }); schedule(); },
     remove: ({ ids }) => { for (const id of ids) { const k = items.findIndex((i) => i.id === id); if (k >= 0) items.splice(k, 1); sims.delete(id); } },
+    rename_download: ({ id, filename }) => {
+      const it = items.find((i) => i.id === id);
+      if (!it) throw "Download not found";
+      if (it.status !== "completed") throw "Only finished downloads can be renamed";
+      const nameError = renameNameError(filename);
+      if (nameError) throw nameError;
+      const name = filename.trim();
+      const sep = it.path.includes("\\") ? "\\" : "/";
+      const slash = it.path.lastIndexOf(sep);
+      const target = (slash >= 0 ? it.path.slice(0, slash + 1) : "") + name;
+      if (items.some((other) => other.id !== id && other.path.toLowerCase() === target.toLowerCase())) {
+        throw "A file with that name already exists";
+      }
+      Object.assign(it, { filename: name, path: target, category: catFor(name) });
+      emit("downloads", clone());
+      return { ...it };
+    },
     set_settings: ({ settings: s }) => {
       // Skipping is its own atomic command; a full settings save must not roll it back.
       settings = { ...s, skippedUpdateVersion: settings.skippedUpdateVersion };

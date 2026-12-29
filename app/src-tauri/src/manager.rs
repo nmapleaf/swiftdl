@@ -197,6 +197,24 @@ struct Inner {
     /// Bumped whenever settings change `when_done`, so an interrupted
     /// countdown never overwrites a newer user choice.
     when_done_gen: u64,
+    /// Paths of removed downloads whose temporary files are still being cleaned.
+    cleaning_paths: Vec<PathBuf>,
+}
+
+struct CleaningPathsGuard<'a> {
+    inner: &'a Mutex<Inner>,
+    added: Vec<PathBuf>,
+}
+
+impl Drop for CleaningPathsGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for path in &self.added {
+            if let Some(pos) = g.cleaning_paths.iter().position(|p| p == path) {
+                g.cleaning_paths.remove(pos);
+            }
+        }
+    }
 }
 
 /// The sleep/shutdown countdown currently armed. It lives inside `Inner` so
@@ -411,8 +429,14 @@ pub struct DownloadManager<R: Runtime = tauri::Wry> {
     /// Serializes snapshotting and emitting `"settings"` events.
     /// Lock order: `settings_emit_lock` then `inner`.
     settings_emit_lock: Mutex<()>,
+    /// Serializes snapshotting and emitting `"downloads"` events.
+    /// Lock order: `emit_lock` then `inner`.
+    emit_lock: Mutex<()>,
     /// Serializes every write of `settings.json`. Always acquired outside `inner`.
     settings_io: Mutex<()>,
+    /// Serializes every write of `downloads.json`. Lock order: `items_io` then `inner`.
+    /// Never nested with `settings_io` or `emit_lock`.
+    items_io: Mutex<()>,
     /// Latest background/manual update check result. Innermost lock.
     latest_update: Mutex<UpdateSnapshot>,
     update_checking: AtomicBool,
@@ -462,7 +486,9 @@ impl<R: Runtime> DownloadManager<R> {
             data_dir,
             power_ui_lock: Mutex::new(()),
             settings_emit_lock: Mutex::new(()),
+            emit_lock: Mutex::new(()),
             settings_io: Mutex::new(()),
+            items_io: Mutex::new(()),
             latest_update: Mutex::new(UpdateSnapshot {
                 seq: 0,
                 update: None,
@@ -485,6 +511,7 @@ impl<R: Runtime> DownloadManager<R> {
                 countdown: None,
                 next_countdown_id: 0,
                 when_done_gen: 0,
+                cleaning_paths: vec![],
             }),
         });
         if forgot_power_action {
@@ -647,6 +674,7 @@ impl<R: Runtime> DownloadManager<R> {
                 .iter()
                 .map(|i| &i.path)
                 .chain(g.running.values().map(|r| &r.path))
+                .chain(g.cleaning_paths.iter())
                 .flat_map(|path| {
                     let mut state = path.as_os_str().to_owned();
                     state.push(".swiftdl");
@@ -753,7 +781,7 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     pub fn remove(self: &Arc<Self>, ids: &[u64], delete_files: bool) {
-        let (removed, running_ids): (Vec<Item>, HashSet<u64>) = {
+        let (removed, running_ids, to_clean): (Vec<Item>, HashSet<u64>, Vec<PathBuf>) = {
             let mut g = self.inner.lock().unwrap();
             let running_ids: HashSet<u64> = ids
                 .iter()
@@ -765,22 +793,139 @@ impl<R: Runtime> DownloadManager<R> {
                     r.cancel.cancel();
                 }
             }
-            let (gone, keep) = std::mem::take(&mut g.items)
+            let (gone, keep): (Vec<Item>, Vec<Item>) = std::mem::take(&mut g.items)
                 .into_iter()
                 .partition(|i| ids.contains(&i.id));
+            let to_clean: Vec<PathBuf> = gone
+                .iter()
+                .filter(|i| !running_ids.contains(&i.id))
+                .map(|i| i.path.clone())
+                .collect();
+            g.cleaning_paths.extend(to_clean.iter().cloned());
             g.items = keep;
-            (gone, running_ids)
+            (gone, running_ids, to_clean)
         };
-        for item in &removed {
-            // Running ones clean up their own temp files when their task ends.
-            if !running_ids.contains(&item.id) {
-                remove_temp_files(&item.path);
-            }
-            if delete_files && item.status == Status::Completed {
-                let _ = std::fs::remove_file(&item.path);
+        {
+            let _guard = CleaningPathsGuard { inner: &self.inner, added: to_clean };
+            for item in &removed {
+                // Running ones clean up their own temp files when their task ends.
+                if !running_ids.contains(&item.id) {
+                    remove_temp_files(&item.path);
+                }
+                if delete_files && item.status == Status::Completed {
+                    let _ = std::fs::remove_file(&item.path);
+                }
             }
         }
         self.changed();
+    }
+
+    pub fn rename_download(self: &Arc<Self>, id: u64, filename: &str) -> Result<Item, String> {
+        let name = filename.trim().to_string();
+        let category = self.settings().category_of(&name);
+        let _items_io = self.items_io.lock().unwrap();
+        let mut g = self.inner.lock().unwrap();
+        let pos = g
+            .items
+            .iter()
+            .position(|i| i.id == id)
+            .ok_or_else(|| "Download not found".to_string())?;
+        if g.items[pos].status != Status::Completed {
+            return Err("Only finished downloads can be renamed".into());
+        }
+        let old_path = g.items[pos].path.clone();
+        let old_filename = g.items[pos].filename.clone();
+        let old_category = g.items[pos].category.clone();
+        let target_path = rename_target(&old_path, &name)?;
+        let others: Vec<PathBuf> = g
+            .items
+            .iter()
+            .filter(|i| i.id != id)
+            .map(|i| i.path.clone())
+            .chain(
+                g.running
+                    .iter()
+                    .filter(|(rid, _)| **rid != id)
+                    .map(|(_, r)| r.path.clone()),
+            )
+            .chain(g.cleaning_paths.iter().cloned())
+            .collect();
+        let target_derived = derived_paths(&target_path);
+        let target_dir = target_path.parent();
+        let target_base = target_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let reserved_conflict = path_taken_by_other(&g.items, id, &target_path)
+            || others.iter().any(|other| {
+                let other_derived = derived_paths(other);
+                if target_derived
+                    .iter()
+                    .any(|t| other_derived.iter().any(|o| paths_equal(t, o)))
+                {
+                    return true;
+                }
+                let other_base = other
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match (target_dir, other.parent()) {
+                    (Some(td), Some(od)) if paths_equal(td, od) => {
+                        crate::media::is_temp_file_for(&target_base, &other_base)
+                            || crate::media::is_temp_file_for(&other_base, &target_base)
+                    }
+                    _ => false,
+                }
+            });
+        if reserved_conflict {
+            return Err("A file with that name already exists".into());
+        }
+        let folder_in_use = others.iter().any(|other| {
+            is_strict_descendant(other, &old_path)
+                || is_strict_descendant(other, &target_path)
+                || is_strict_descendant(&target_path, other)
+        });
+        if folder_in_use {
+            return Err("Another download uses a file inside this folder".into());
+        }
+        let target = rename_saved_file(&old_path, &name)?;
+        let new_filename = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        {
+            let item = &mut g.items[pos];
+            item.filename = new_filename;
+            item.path = target.clone();
+            item.category = category;
+        }
+        if let Err(save_err) = save_items_checked(&self.data_dir, &g.items) {
+            let rollback = rename_saved_file(&target, &old_filename);
+            if rollback.is_ok() {
+                let item = &mut g.items[pos];
+                item.filename = old_filename;
+                item.path = old_path;
+                item.category = old_category;
+            }
+            g.dirty = true;
+            drop(g);
+            drop(_items_io);
+            crate::log::line(&format!(
+                "could not save renamed download {id}: {save_err}"
+            ));
+            if let Err(e) = &rollback {
+                crate::log::line(&format!(
+                    "could not roll back renamed file for download {id}: {e}"
+                ));
+            }
+            self.emit_downloads();
+            return Err(format!("Couldn't rename the file: {save_err}"));
+        }
+        let updated = g.items[pos].clone();
+        drop(g);
+        drop(_items_io);
+        self.emit_downloads();
+        Ok(updated)
     }
 
     /// Makes the computer's start-up list match the setting.
@@ -2078,7 +2223,7 @@ impl<R: Runtime> DownloadManager<R> {
             (items.clone(), active)
         };
         self.taskbar_progress(&snapshot);
-        let _ = self.app.emit("downloads", snapshot);
+        self.emit_downloads();
         if active && n % 10 == 0 {
             self.save();
         }
@@ -2152,13 +2297,22 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     pub fn save(&self) {
-        let _io = self.settings_io.lock().unwrap();
-        let (items, settings) = {
-            let g = self.inner.lock().unwrap();
-            (g.items.clone(), g.settings.clone())
-        };
-        let _ = save_json(&self.data_dir.join("downloads.json"), &items);
-        let _ = save_json(&self.data_dir.join("settings.json"), &settings);
+        {
+            let _items_io = self.items_io.lock().unwrap();
+            let items = self.inner.lock().unwrap().items.clone();
+            let _ = save_json(&self.data_dir.join("downloads.json"), &items);
+        }
+        {
+            let _io = self.settings_io.lock().unwrap();
+            let settings = self.inner.lock().unwrap().settings.clone();
+            let _ = save_json(&self.data_dir.join("settings.json"), &settings);
+        }
+    }
+
+    fn emit_downloads(&self) {
+        let _serial = self.emit_lock.lock().unwrap();
+        let snapshot = self.snapshot();
+        let _ = self.app.emit("downloads", snapshot);
     }
 
     pub fn start_ticker(self: &Arc<Self>) {
@@ -2294,6 +2448,333 @@ fn path_key(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn rename_target(old_path: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() {
+        return Err("File name is empty".into());
+    }
+    let first = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = first.to_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|d| {
+                matches!(
+                    d,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            });
+    if name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || reserved
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '/' | '\\'
+                        | '<'
+                        | '>'
+                        | ':'
+                        | '"'
+                        | '|'
+                        | '?'
+                        | '*'
+                        | '\u{00AD}'
+                        | '\u{061C}'
+                        | '\u{180E}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        })
+    {
+        return Err("That name can't be used".into());
+    }
+    let parent = old_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.exists())
+        .ok_or_else(|| "The file is no longer at its saved location".to_string())?;
+    Ok(parent.join(name))
+}
+
+fn normalized_components(path: &Path) -> Vec<String> {
+    let unified = path.to_string_lossy().replace('\\', "/");
+    let mut out: Vec<String> = Vec::new();
+    for comp in Path::new(&unified).components() {
+        match comp {
+            std::path::Component::Prefix(p) => {
+                out.push(format!("\0{}", p.as_os_str().to_string_lossy().to_lowercase()));
+            }
+            std::path::Component::RootDir => out.push("/".into()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if out
+                    .last()
+                    .is_some_and(|c| c != "/" && !c.starts_with('\0') && c != "..")
+                {
+                    out.pop();
+                } else if out.is_empty() || out.last().is_some_and(|c| c == "..") {
+                    out.push("..".into());
+                }
+            }
+            std::path::Component::Normal(s) => out.push(s.to_string_lossy().to_lowercase()),
+        }
+    }
+    out
+}
+
+fn path_from_normalized(parts: &[String]) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in parts {
+        if part == "/" {
+            out.push("/");
+        } else if let Some(prefix) = part.strip_prefix('\0') {
+            out.push(prefix);
+        } else {
+            out.push(part);
+        }
+    }
+    out
+}
+
+/// Resolves the longest existing ancestor directory to its real path (following
+/// directory symlinks) without canonicalizing the final file name itself, then
+/// folds lexical `.`/`..` and normalizes case/separators for comparison.
+fn resolve_canonical_path(path: &Path) -> PathBuf {
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = path;
+    let mut base = loop {
+        if let Ok(found) = std::fs::canonicalize(probe) {
+            break found;
+        }
+        let next = match probe.components().next_back() {
+            Some(std::path::Component::Normal(name)) => {
+                suffix.push(name.to_os_string());
+                probe.parent()
+            }
+            Some(std::path::Component::ParentDir) => {
+                suffix.push(std::ffi::OsString::from(".."));
+                probe.parent()
+            }
+            Some(std::path::Component::CurDir) => probe.parent(),
+            _ => None,
+        };
+        match next {
+            Some(parent) if parent != probe => probe = parent,
+            _ => break PathBuf::new(),
+        }
+    };
+    for part in suffix.iter().rev() {
+        base.push(part);
+    }
+    path_from_normalized(&normalized_components(&base))
+}
+
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    resolve_canonical_path(a) == resolve_canonical_path(b)
+}
+
+fn is_strict_descendant(child: &Path, parent: &Path) -> bool {
+    fn descendant_of(c: &[String], p: &[String]) -> bool {
+        !p.is_empty() && c.len() > p.len() && c.starts_with(p)
+    }
+    let lexical_child = normalized_components(child);
+    let lexical_parent = normalized_components(parent);
+    if descendant_of(&lexical_child, &lexical_parent) {
+        return true;
+    }
+    let real_child = normalized_components(&resolve_canonical_path(child));
+    let real_parent = normalized_components(&resolve_canonical_path(parent));
+    descendant_of(&real_child, &real_parent)
+}
+
+fn derived_paths(path: &Path) -> [PathBuf; 5] {
+    let mut state = path.as_os_str().to_owned();
+    state.push(".swiftdl");
+    let mut temp = state.clone();
+    temp.push(".tmp");
+    [
+        path.to_path_buf(),
+        swiftdl_engine::part_path(path),
+        PathBuf::from(state),
+        PathBuf::from(temp),
+        path.with_extension("parts"),
+    ]
+}
+
+fn path_taken_by_other(items: &[Item], id: u64, target: &Path) -> bool {
+    items
+        .iter()
+        .any(|i| i.id != id && paths_equal(&i.path, target))
+}
+
+fn is_case_only_same_file(
+    old_path: &Path,
+    target: &Path,
+    old_meta: &std::fs::Metadata,
+    new_meta: &std::fs::Metadata,
+) -> bool {
+    let old_name = old_path.file_name().map(|s| s.to_string_lossy().into_owned());
+    let new_name = target.file_name().map(|s| s.to_string_lossy().into_owned());
+    match (old_name, new_name) {
+        (Some(a), Some(b)) if a != b && a.to_lowercase() == b.to_lowercase() => {}
+        _ => return false,
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        old_meta.dev() == new_meta.dev()
+            && old_meta.ino() == new_meta.ino()
+            && (old_meta.is_dir() || old_meta.nlink() == 1)
+            && (new_meta.is_dir() || new_meta.nlink() == 1)
+    }
+    #[cfg(windows)]
+    {
+        match (std::fs::canonicalize(old_path), std::fs::canonicalize(target)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (old_path, target);
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_noreplace(old_path: &Path, target: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+    let from = CString::new(old_path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let to = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let rc = unsafe { renameat2(AT_FDCWD, from.as_ptr(), AT_FDCWD, to.as_ptr(), RENAME_NOREPLACE) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if !matches!(err.raw_os_error(), Some(38) | Some(22)) {
+        return Err(err);
+    }
+    let meta = std::fs::symlink_metadata(old_path)?;
+    if meta.is_file() {
+        std::fs::hard_link(old_path, target)?;
+        if let Err(e) = std::fs::remove_file(old_path) {
+            let _ = std::fs::remove_file(target);
+            return Err(e);
+        }
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic non-overwriting directory rename is not supported on this filesystem",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn rename_noreplace(old_path: &Path, target: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    const RENAME_EXCL: c_uint = 0x0000_0004;
+    let from = CString::new(old_path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let to = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let rc = unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+fn rename_noreplace(old_path: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let from: Vec<u16> = old_path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.raw_os_error(), Some(183) | Some(80)) || err.kind() == std::io::ErrorKind::AlreadyExists {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, err));
+    }
+    Err(err)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_noreplace(old_path: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "target already exists",
+        )),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        Err(_) => std::fs::rename(old_path, target),
+    }
+}
+
+fn rename_saved_file(old_path: &Path, name: &str) -> Result<PathBuf, String> {
+    use std::io::ErrorKind;
+    let meta = std::fs::symlink_metadata(old_path).map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            "The file is no longer at its saved location".to_string()
+        } else {
+            format!("Couldn't rename the file: {e}")
+        }
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err("That name can't be used".into());
+    }
+    let target = old_path.with_file_name(name);
+    if target == old_path {
+        return Ok(old_path.to_path_buf());
+    }
+    match std::fs::symlink_metadata(&target) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(format!("Couldn't rename the file: {e}"));
+        }
+        Ok(target_meta) => {
+            if target_meta.file_type().is_symlink() {
+                return Err("A file with that name already exists".into());
+            }
+            if !is_case_only_same_file(old_path, &target, &meta, &target_meta) {
+                return Err("A file with that name already exists".into());
+            }
+            std::fs::rename(old_path, &target)
+                .map_err(|e| format!("Couldn't rename the file: {e}"))?;
+            return Ok(target);
+        }
+        Err(_) => {}
+    }
+    match rename_noreplace(old_path, &target) {
+        Ok(()) => Ok(target),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            Err("A file with that name already exists".into())
+        }
+        Err(e) => Err(format!("Couldn't rename the file: {e}")),
+    }
+}
+
 fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> PathBuf {
     let base = dir.join(filename);
     let stem = base.file_stem().unwrap_or_default().to_string_lossy();
@@ -2354,6 +2835,10 @@ fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+fn save_items_checked(data_dir: &Path, items: &[Item]) -> Result<(), String> {
+    save_json(&data_dir.join("downloads.json"), &items).map_err(|e| format!("{e:#}"))
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -3466,5 +3951,462 @@ mod update_tests {
             .expect("enabled background check commits");
         assert_eq!(snapshot.seq, seq);
         assert_eq!(snapshot.update.unwrap().version, "3.0.0");
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    fn add_item(
+        mgr: &Arc<DownloadManager<tauri::test::MockRuntime>>,
+        dir: &Path,
+        filename: &str,
+        status: Status,
+    ) -> Item {
+        let id = mgr.add(AddRequest {
+            url: format!("https://example.invalid/{filename}"),
+            filename: filename.into(),
+            dir: dir.to_path_buf(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == id).unwrap().status = status;
+        mgr.snapshot().into_iter().find(|i| i.id == id).unwrap()
+    }
+
+    #[test]
+    fn renames_file_and_keeps_contents_and_category() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("files");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "clip.mp4", Status::Completed);
+        std::fs::write(&item.path, b"video bytes").unwrap();
+
+        let updated = mgr.rename_download(item.id, "  song.mp3  ").unwrap();
+        assert_eq!(updated.filename, "song.mp3");
+        assert_eq!(updated.path, dir.join("song.mp3"));
+        assert_eq!(updated.category, mgr.settings().category_of("song.mp3"));
+        assert!(!item.path.exists());
+        assert_eq!(std::fs::read(&updated.path).unwrap(), b"video bytes");
+        let saved = std::fs::read_to_string(mgr.data_dir.join("downloads.json")).unwrap();
+        assert!(saved.contains("song.mp3"));
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn renames_folder_and_keeps_inner_files() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("folders");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "MyTorrent", Status::Completed);
+        std::fs::create_dir_all(item.path.join("sub")).unwrap();
+        std::fs::write(item.path.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(item.path.join("sub/b.bin"), b"beta").unwrap();
+
+        let updated = mgr.rename_download(item.id, "RenamedFolder").unwrap();
+        assert_eq!(updated.path, dir.join("RenamedFolder"));
+        assert!(!item.path.exists());
+        assert_eq!(std::fs::read(updated.path.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(std::fs::read(updated.path.join("sub/b.bin")).unwrap(), b"beta");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn same_name_is_a_noop() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("noop");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "keep.txt", Status::Completed);
+        std::fs::write(&item.path, b"unchanged").unwrap();
+
+        let updated = mgr.rename_download(item.id, " keep.txt ").unwrap();
+        assert_eq!(updated.path, item.path);
+        assert_eq!(std::fs::read(&item.path).unwrap(), b"unchanged");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn rejects_invalid_names_without_touching_the_file() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("invalid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "original.txt", Status::Completed);
+        std::fs::write(&item.path, b"safe").unwrap();
+
+        let cases = [
+            ("", "File name is empty"),
+            ("   ", "File name is empty"),
+            (".", "That name can't be used"),
+            ("..", "That name can't be used"),
+            ("trail.", "That name can't be used"),
+            ("a/b", "That name can't be used"),
+            ("a\\b", "That name can't be used"),
+            ("a:b", "That name can't be used"),
+            ("a*b", "That name can't be used"),
+            ("a?b", "That name can't be used"),
+            ("a\"b", "That name can't be used"),
+            ("a<b", "That name can't be used"),
+            ("a>b", "That name can't be used"),
+            ("a|b", "That name can't be used"),
+            ("a\nb", "That name can't be used"),
+            ("a\u{0}b", "That name can't be used"),
+            ("CON", "That name can't be used"),
+            ("con.txt", "That name can't be used"),
+            ("PrN.mp4", "That name can't be used"),
+            ("aux", "That name can't be used"),
+            ("nul.txt", "That name can't be used"),
+            ("COM1", "That name can't be used"),
+            ("com9.log", "That name can't be used"),
+            ("LPT1", "That name can't be used"),
+            ("lpt9.txt", "That name can't be used"),
+            ("COM1.tar.gz", "That name can't be used"),
+            ("NUL.txt.zip", "That name can't be used"),
+            ("CON.backup.txt", "That name can't be used"),
+            ("COM¹.txt", "That name can't be used"),
+            ("LPT³", "That name can't be used"),
+            ("\u{FEFF}CON.txt", "That name can't be used"),
+            ("\u{FEFF}plain.txt", "That name can't be used"),
+            ("\u{202E}CON.txt", "That name can't be used"),
+            ("\u{2066}plain.txt", "That name can't be used"),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(mgr.rename_download(item.id, name).err().unwrap(), expected, "{name:?}");
+            assert_eq!(std::fs::read(&item.path).unwrap(), b"safe");
+            assert_eq!(mgr.snapshot()[0].path, item.path);
+        }
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn rejects_missing_file_even_for_the_same_name() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("missing");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "missing.txt", Status::Completed);
+        for name in ["other.txt", "missing.txt"] {
+            assert_eq!(
+                mgr.rename_download(item.id, name).err().unwrap(),
+                "The file is no longer at its saved location"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn rejects_existing_target_on_disk_and_keeps_both_files() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("disk-clash");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "one.txt", Status::Completed);
+        std::fs::write(&item.path, b"first").unwrap();
+        let other_path = dir.join("two.txt");
+        std::fs::write(&other_path, b"second").unwrap();
+
+        assert_eq!(
+            mgr.rename_download(item.id, "two.txt").err().unwrap(),
+            "A file with that name already exists"
+        );
+        assert_eq!(std::fs::read(&item.path).unwrap(), b"first");
+        assert_eq!(std::fs::read(&other_path).unwrap(), b"second");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn rejects_unfinished_or_unknown_downloads() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("status");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            mgr.rename_download(999_999, "a.txt").err().unwrap(),
+            "Download not found"
+        );
+        for status in [Status::Paused, Status::Downloading, Status::Queued, Status::Error] {
+            let item = add_item(&mgr, &dir, &format!("{status:?}.part"), status);
+            std::fs::write(&item.path, b"partial").unwrap();
+            assert_eq!(
+                mgr.rename_download(item.id, "done.txt").err().unwrap(),
+                "Only finished downloads can be renamed"
+            );
+            assert!(item.path.exists());
+        }
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn path_taken_by_other_covers_all_statuses_and_case() {
+        let template = Item {
+            id: 2,
+            url: "https://example.invalid/other".into(),
+            filename: "Taken.Name".into(),
+            path: PathBuf::from("/downloads/Taken.Name"),
+            size: Some(10),
+            downloaded: 0,
+            status: Status::Paused,
+            error: None,
+            category: "Other".into(),
+            added_at: 0,
+            completed_at: None,
+            resumable: true,
+            headers: vec![],
+            remaining: vec![],
+            segments: vec![],
+            speed: 0.0,
+            connections: 0,
+            format: None,
+            torrent_files: None,
+            note: None,
+            checksum: None,
+            mirrors: vec![],
+            verified: false,
+        };
+        for status in [
+            Status::Paused,
+            Status::Downloading,
+            Status::Queued,
+            Status::Error,
+            Status::Completed,
+        ] {
+            let mut other = template.clone();
+            other.status = status;
+            let mut own = template.clone();
+            own.id = 1;
+            own.path = PathBuf::from("/downloads/own.txt");
+            let items = vec![own, other];
+            assert!(path_taken_by_other(&items, 1, Path::new("/downloads/taken.name")));
+            assert!(!path_taken_by_other(&items, 1, Path::new("/downloads/OWN.txt")));
+            assert!(!path_taken_by_other(&items, 1, Path::new("/downloads/free.txt")));
+        }
+
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("queue-clash");
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = add_item(&mgr, &dir, "done.bin", Status::Completed);
+        std::fs::write(&done.path, b"done").unwrap();
+        let paused = add_item(&mgr, &dir, "busy.bin", Status::Paused);
+        let busy_path = dir.join("Busy.Name");
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == paused.id).unwrap().path = busy_path;
+        assert_eq!(
+            mgr.rename_download(done.id, "busy.name").err().unwrap(),
+            "A file with that name already exists"
+        );
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"done");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod rename_regression_tests {
+    use super::*;
+
+    fn add_item(
+        mgr: &Arc<DownloadManager<tauri::test::MockRuntime>>,
+        dir: &Path,
+        filename: &str,
+        status: Status,
+    ) -> Item {
+        let id = mgr.add(AddRequest {
+            url: format!("https://example.invalid/{filename}"),
+            filename: filename.into(),
+            dir: dir.to_path_buf(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            let item = g.items.iter_mut().find(|i| i.id == id).unwrap();
+            item.status = status;
+            item.filename = filename.into();
+            item.path = dir.join(filename);
+        }
+        mgr.snapshot().into_iter().find(|i| i.id == id).unwrap()
+    }
+
+    #[test]
+    fn temp_paths_of_other_downloads_are_reserved() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("temp-reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        let paused = add_item(&mgr, &dir, "busy.bin", Status::Paused);
+        std::fs::write(&paused.path, b"reserved final").unwrap();
+        std::fs::write(swiftdl_engine::part_path(&paused.path), b"partial bytes").unwrap();
+        let done = add_item(&mgr, &dir, "done.bin", Status::Completed);
+        std::fs::write(&done.path, b"completed bytes").unwrap();
+
+        for name in ["busy.bin", "busy.bin.part", "busy.bin.swiftdl", "busy.bin.swiftdl.tmp", "busy.parts"] {
+            assert_eq!(
+                mgr.rename_download(done.id, name).err().unwrap(),
+                "A file with that name already exists",
+                "{name}"
+            );
+        }
+        // Also refuse taking a target whose own derived temp path is another item's final path.
+        let owner_of_part = add_item(&mgr, &dir, "next.bin.part", Status::Paused);
+        assert_eq!(
+            mgr.rename_download(done.id, "next.bin").err().unwrap(),
+            "A file with that name already exists"
+        );
+        assert!(owner_of_part.path != done.path);
+
+        // Removing the unfinished download must never delete the finished file.
+        mgr.remove(&[paused.id], false);
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"completed bytes");
+        assert!(mgr.snapshot().iter().any(|i| i.id == done.id && i.path == done.path));
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_as_source_or_target_are_never_renamed_or_replaced() {
+        use std::os::unix::fs::symlink;
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("symlinks");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real = dir.join("real.bin");
+        std::fs::write(&real, b"real bytes").unwrap();
+        let link = dir.join("link.bin");
+        symlink(&real, &link).unwrap();
+        let src_item = add_item(&mgr, &dir, "link.bin", Status::Completed);
+        assert_eq!(
+            mgr.rename_download(src_item.id, "renamed-link.bin").err().unwrap(),
+            "That name can't be used"
+        );
+        assert_eq!(
+            mgr.rename_download(src_item.id, "link.bin").err().unwrap(),
+            "That name can't be used"
+        );
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"real bytes");
+
+        let orig = add_item(&mgr, &dir, "orig.bin", Status::Completed);
+        std::fs::write(&orig.path, b"orig bytes").unwrap();
+        let dest_link = dir.join("dest.bin");
+        symlink(&orig.path, &dest_link).unwrap();
+        assert_eq!(
+            mgr.rename_download(orig.id, "dest.bin").err().unwrap(),
+            "A file with that name already exists"
+        );
+        assert!(std::fs::symlink_metadata(&dest_link).unwrap().file_type().is_symlink());
+
+        let broken_link = dir.join("broken.bin");
+        symlink(dir.join("missing-target"), &broken_link).unwrap();
+        assert_eq!(
+            mgr.rename_download(orig.id, "broken.bin").err().unwrap(),
+            "A file with that name already exists"
+        );
+        assert!(std::fs::symlink_metadata(&broken_link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&orig.path).unwrap(), b"orig bytes");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn noreplace_syscall_never_overwrites_a_real_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "swiftdl-noreplace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("from.bin");
+        let to = dir.join("to.bin");
+        std::fs::write(&from, b"new data").unwrap();
+        std::fs::write(&to, b"existing data").unwrap();
+        assert_eq!(
+            rename_noreplace(&from, &to).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&from).unwrap(), b"new data");
+        assert_eq!(std::fs::read(&to).unwrap(), b"existing data");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalized_paths_and_nested_folders_are_protected() {
+        assert!(paths_equal(Path::new("/dl/./sub/../Pack/file.bin"), Path::new("/dl/pack/FILE.bin")));
+        assert!(paths_equal(Path::new("C:\\dl\\Pack\\.\\a.bin"), Path::new("c:/DL/pack/A.BIN")));
+        assert!(is_strict_descendant(Path::new("/dl/Pack/inner.bin"), Path::new("/dl/pack")));
+        assert!(is_strict_descendant(Path::new("/dl/Pack/sub/a"), Path::new("/dl/Pack/./")));
+        assert!(!is_strict_descendant(Path::new("/dl/Pack2/inner.bin"), Path::new("/dl/Pack")));
+        assert!(!is_strict_descendant(Path::new("/dl/Pack"), Path::new("/dl/Pack")));
+
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("norm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = add_item(&mgr, &dir, "done.bin", Status::Completed);
+        std::fs::write(&done.path, b"done").unwrap();
+
+        let other = add_item(&mgr, &dir, "other.bin", Status::Paused);
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == other.id).unwrap().path = dir.join("./sub/../busy.bin");
+        assert_eq!(
+            mgr.rename_download(done.id, "busy.bin").err().unwrap(),
+            "A file with that name already exists"
+        );
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == other.id).unwrap().path = dir.join("unrelated.bin");
+
+        // A folder containing another download cannot be renamed.
+        std::fs::create_dir_all(dir.join("Pack")).unwrap();
+        let pack = add_item(&mgr, &dir, "Pack", Status::Completed);
+        let inner = add_item(&mgr, &dir, "placeholder.bin", Status::Paused);
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == inner.id).unwrap().path = dir.join("Pack/inner.bin");
+        assert_eq!(
+            mgr.rename_download(pack.id, "MovedPack").err().unwrap(),
+            "Another download uses a file inside this folder"
+        );
+        assert!(dir.join("Pack").is_dir());
+
+        // Moving another folder onto a name used as a parent of another task is also refused.
+        let target_nested = add_item(&mgr, &dir, "nested-owner.bin", Status::Paused);
+        mgr.inner.lock().unwrap().items.iter_mut().find(|i| i.id == target_nested.id).unwrap().path = dir.join("NewPack/inner.bin");
+        assert_eq!(
+            mgr.rename_download(pack.id, "NewPack").err().unwrap(),
+            "Another download uses a file inside this folder"
+        );
+
+        // Same-prefix sibling Pack2 is not a descendant of Pack and renames normally.
+        std::fs::create_dir_all(dir.join("Pack2")).unwrap();
+        std::fs::write(dir.join("Pack2/file.bin"), b"keep").unwrap();
+        let pack2 = add_item(&mgr, &dir, "Pack2", Status::Completed);
+        let moved = mgr.rename_download(pack2.id, "RenamedPack2").unwrap();
+        assert_eq!(std::fs::read(moved.path.join("file.bin")).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
+    }
+
+    #[test]
+    fn save_failure_rolls_back_disk_and_memory() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.join("rollback");
+        std::fs::create_dir_all(&dir).unwrap();
+        let item = add_item(&mgr, &dir, "before.txt", Status::Completed);
+        std::fs::write(&item.path, b"payload").unwrap();
+        let old_category = mgr.settings().category_of("before.txt");
+
+        // save_json writes downloads.json.tmp before renaming: a directory there forces a write error even as root.
+        let tmp_path = mgr.data_dir.join("downloads.json.tmp");
+        let _ = std::fs::remove_file(&tmp_path);
+        std::fs::create_dir_all(&tmp_path).unwrap();
+
+        let err = mgr.rename_download(item.id, "after.mp3").err().unwrap();
+        assert!(err.starts_with("Couldn't rename the file:"), "{err}");
+        assert_eq!(std::fs::read(&item.path).unwrap(), b"payload");
+        assert!(!dir.join("after.mp3").exists());
+        let current = mgr.snapshot().into_iter().find(|i| i.id == item.id).unwrap();
+        assert_eq!(current.filename, "before.txt");
+        assert_eq!(current.path, item.path);
+        assert_eq!(current.category, old_category);
+        assert!(mgr.inner.lock().unwrap().dirty);
+        let _ = std::fs::remove_dir_all(&mgr.data_dir);
     }
 }
