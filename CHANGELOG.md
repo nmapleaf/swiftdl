@@ -7,16 +7,22 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- The main window's size, position and maximized state are remembered across restarts in `window.json`, guarded against off-screen monitors and minimum-size violations (#106).
 - The tray keeps checking for SwiftDL updates in the background; Settings adds an automatic check toggle and check interval, and switches the update button to install and restart (or get it) when a release is available.
 - Plain HTTP downloads, direct media downloads and streams share the same global `SpeedLimiter` token bucket; BitTorrent sessions are limited independently through `librqbit` (minimum 16 KiB/s), and `yt-dlp` processes follow the configured limit independently (a running `yt-dlp` picks up a changed limit on its next start) (#93).
 - Video sites other than YouTube download direct video and audio streams with SwiftDL's multi-connection engine; a direct video track uses the format's own `http_chunk_size`, with YouTube falling back to 16 connections and other sites to 8 connections when it is absent, while a separate audio track uses 2 connections (#93).
 
 ### Changed
+- Download cards keep their top edge fixed and grow or shrink downwards instead of around their middle (#104).
+- On Linux, the tray uses the StatusNotifierItem (`linux-ksni`, Tauri 2.13) protocol so left-clicking the tray icon opens the main window and right-clicking shows the menu (#107).
 - yt-dlp splits the configured speed limit across concurrent fragments only for the actually selected segmented format (including when reusing a cached YouTube lookup); a plain single-file download (including `https+https` combined protocols) uses the full limit, and when format information is unavailable it falls back to one connection at the full limit (#93).
 - The HTTP download engine replaces slow connections, races slow tail segments, backs off on HTTP 429/503 with `Retry-After`, uses fewer connections for small files, reuses probe connections and validates `Content-Range` responses (#91).
 - Stream downloads back off on HTTP 429/503 with `Retry-After`, hedge slow pieces with a second request, and draw from the shared speed limiter (#93).
 
 ### Fixed
+- A download card that changes size while minimized resizes to its current content once the window regains focus (#103).
+- A progress window updates its filename and category icon in place when the server reports a name or category change, without rebuilding the card (#104).
+- Button focus outlines now appear only after keyboard navigation, not when the app focuses a button on its own (#104).
 - Opening the New download dialog no longer reads the clipboard and probes a link automatically (#75).
 - Windows downloads mark new `.part` files as sparse and check free disk space before preallocating, avoiding long stalls and double zero-filling; a failed save keeps paused downloads and their original error (#57).
 - The HTTP file download engine only sends the original site's `Cookie`, `Authorization`, `Proxy-Authorization` and `Referer` headers to URLs with the same scheme, host and port; third-party mirrors, cross-origin redirects and manually changed cross-origin links receive none (#92A).

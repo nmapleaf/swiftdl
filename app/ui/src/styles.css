@@ -87,6 +87,8 @@ button { cursor: default; background: none; border: 0; padding: 0; }
 [hidden] { display: none !important; }
 svg.ic { width: 16px; height: 16px; flex: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 6px; }
+/* Only once the keyboard has moved the focus, not when the app did (see focus.ts). */
+:root:not([data-keys]) :is(button, a, dialog):focus-visible { outline: none; }
 .grow { flex: 1; }
 .muted { color: var(--muted); }
 .num { font-variant-numeric: tabular-nums; }

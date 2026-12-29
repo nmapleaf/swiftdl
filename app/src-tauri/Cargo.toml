@@ -30,7 +30,10 @@ sha2 = "0.10"
 suppaftp = "6"
 swiftdl-engine = { path = "../../crates/engine" }
 tar = "0.4"
-tauri = { version = "2.12.5", features = ["tray-icon"] }
+# linux-ksni (Tauri 2.13+): on Linux the tray uses the StatusNotifierItem
+# D-Bus protocol instead of libappindicator, which never reported clicks,
+# so a left click can open the main window and a right click the menu.
+tauri = { version = "2.13.0", features = ["tray-icon", "linux-ksni"] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-notification = "2.8.0"
 tauri-plugin-opener = "2.7.2"
@@ -45,7 +48,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 getrandom = "0.3"
 
 [dev-dependencies]
-tauri = { version = "2.12.5", features = ["test"] }
+tauri = { version = "2.13.0", features = ["test"] }
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"

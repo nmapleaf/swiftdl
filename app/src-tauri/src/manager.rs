@@ -1652,6 +1652,7 @@ impl<R: Runtime> DownloadManager<R> {
                 self.save();
                 self.emit_latest_settings();
                 crate::log::line("all downloads finished: close");
+                crate::windows::remember_main(&self.app, true);
                 self.app.exit(0);
             }
             FinishedPower::Countdown {

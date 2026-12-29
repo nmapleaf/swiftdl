@@ -3,6 +3,7 @@
 //                                  browser, waiting for Start / Later / Cancel
 //   download.html?id=<id>          live progress, then "Download complete"
 
+import "./focus";
 import "./styles.css";
 import "./download.css";
 import { invoke, listen, currentWindow, $ } from "./api";
@@ -10,7 +11,7 @@ import type { Item, Incoming, Header, MediaInfo, TorrentInfo, AddRequest, ProbeI
 import { icon, CATS, catOf, catDir, bytes, speed, dur, esc, host, catInfo, segBar } from "./util";
 import { normalizeLanguage, translate, messages, type MessageKey } from "./i18n";
 import { safeName, safeFileName } from "./links";
-import { MAX_FIT_RETRIES, beginFitAttempt, computeDownloadWindowBounds, failFitAttempt, fitCacheMatches, fitResponseIsCurrent, succeedFitAttempt, type FitCacheKey, type FitRetryState } from "./update-state";
+import { MAX_FIT_RETRIES, beginFitAttempt, computeDownloadWindowBounds, createRoomRefitBudget, enterRoomRefitRound, failFitAttempt, fitCacheMatches, fitResponseIsCurrent, planRoomRefit, resetRoomRefitBudget, screenHeightChanged, shouldRefreshRoomAfterMove, succeedFitAttempt, type FitCacheKey, type FitRetryState } from "./update-state";
 
 let language = normalizeLanguage(null);
 const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(language, key, values);
@@ -36,19 +37,33 @@ let torrentSelected: number[] = [];
 // native window and reports the screen room left in page pixels, so display
 // scaling (Windows text size above 100%) cannot clip the bottom (#95).
 let room = Infinity;
+let lastScreenHeight: number | null = null;
+let roomBudget = createRoomRefitBudget();
 let lastFit: FitCacheKey | null = null;
 let fitSeq = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let fitRetry: FitRetryState = { failedKey: null, retries: 0, pending: false };
-const fit = (force = false, retrying = false) => {
+const resetRoomState = () => {
+  room = Infinity;
+  lastFit = null;
+  roomBudget = resetRoomRefitBudget();
+  fitRetry = { failedKey: null, retries: 0, pending: false };
+  if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+};
+const currentScreenHeight = () => (typeof screen?.availHeight === "number" && screen.availHeight > 0 ? screen.availHeight : 812);
+const fit = (force = false, retrying = false, fromObserver = false) => {
   if (!currentWindow()) return;
   const bar = document.querySelector<HTMLElement>(".w-bar");
   const ratio = window.devicePixelRatio || 1;
-  const screenHeight = typeof screen?.availHeight === "number" && screen.availHeight > 0 ? screen.availHeight : 812;
+  const screenHeight = currentScreenHeight();
+  // Moving between monitors can keep window focus; drop the old monitor's room.
+  if (screenHeightChanged(lastScreenHeight, screenHeight)) resetRoomState();
+  lastScreenHeight = screenHeight;
   const barHeight = bar?.offsetHeight || 36;
   const bounds = computeDownloadWindowBounds(screenHeight, room, barHeight);
   view.style.maxHeight = `${bounds.maxView}px`;
   const measured = Math.ceil(view.scrollHeight + (bar?.offsetHeight || 0) + 32);
+  roomBudget = enterRoomRefitRound(roomBudget, measured, { retrying, fromObserver });
   const height = Math.min(bounds.maxWindow, Math.max(Math.min(240, bounds.maxWindow), measured));
   const key: FitCacheKey = { height, ratio };
   const attempt = beginFitAttempt(fitRetry, key, retrying);
@@ -65,9 +80,11 @@ const fit = (force = false, retrying = false) => {
     if (typeof nextRoom === "number" && Number.isFinite(nextRoom) && nextRoom > 0) {
       room = nextRoom;
       const nextBounds = computeDownloadWindowBounds(screenHeight, room, barHeight);
-      // Shrink once when the backend reports less room than this fit assumed;
-      // an unchanged cap never reschedules, so content overflow cannot loop.
-      if (nextBounds.maxWindow < height && nextBounds.maxWindow !== bounds.maxWindow) setTimeout(() => fit(true), 0);
+      // One persistent compensation budget per external round: retries and
+      // ResizeObserver echoes of our own maxHeight write never refill it.
+      const plan = planRoomRefit(roomBudget, bounds.maxWindow, nextBounds.maxWindow, height, measured, nextBounds.maxView !== bounds.maxView);
+      roomBudget = plan.budget;
+      if (plan.schedule) setTimeout(() => fit(true), 0);
     }
   }).catch(() => {
     if (!fitResponseIsCurrent(seq, fitSeq)) return;
@@ -84,11 +101,36 @@ const fit = (force = false, retrying = false) => {
     }
   });
 };
-const resizeObserver = new ResizeObserver(() => fit());
+const resizeObserver = new ResizeObserver(() => fit(false, false, true));
 resizeObserver.observe($("root"));
 resizeObserver.observe(view);
 // Again once the page and fonts have settled; some screens report their size late.
 window.addEventListener("load", () => [100, 400, 1200].forEach((t) => setTimeout(() => fit(true), t)));
+// A minimized window may ignore fit_window, so a card that changes size while
+// minimized keeps its old window until focus returns. Drop the sent-height
+// cache and retry state (and any queued retry timer) to force a fresh fit.
+window.addEventListener("focus", () => {
+  resetRoomState();
+  fit(true);
+});
+// A focused window can be dragged across monitors without firing focus again;
+// debounce native move events and re-query room when the screen changed or the
+// card was constrained by a finite room.
+let moveTimer: ReturnType<typeof setTimeout> | null = null;
+const mainWin = currentWindow();
+if (mainWin?.onMoved) {
+  void mainWin.onMoved(() => {
+    if (moveTimer !== null) clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      moveTimer = null;
+      const screenHeight = currentScreenHeight();
+      if (!shouldRefreshRoomAfterMove(lastScreenHeight, screenHeight, room)) return;
+      lastScreenHeight = screenHeight;
+      resetRoomState();
+      fit(true);
+    }, 150);
+  }).catch(() => {});
+}
 const setTitle = (t: string) => { $("w-title").textContent = t; document.title = t; currentWindow()?.setTitle(t); };
 
 $("w-min").onclick = () => currentWindow()?.minimize();
@@ -490,7 +532,7 @@ function render() {
       error: `<button class="btn" data-a="close">${esc(t("action.close"))}</button><button class="btn primary" data-a="resume">${esc(t("action.retry"))}</button>`,
     }[state];
     view.innerHTML = `
-      <div class="d-head">${glyph(cat, it.filename)}<div class="d-name"><b title="${esc(it.filename)}">${esc(it.filename)}</b><div class="d-sub" id="p-sub"></div></div></div>
+      <div class="d-head"><span id="p-glyph" data-cat="${esc(cat)}">${glyph(cat, it.filename)}</span><div class="d-name"><b id="p-name" title="${esc(it.filename)}">${esc(it.filename)}</b><div class="d-sub" id="p-sub"></div></div></div>
       <div class="p-top"><span id="p-left"></span><span class="p-pct" id="p-pct"></span></div>
       <div class="segbar" id="p-bar"></div>
       <div class="p-meta" id="p-right"></div>
@@ -501,6 +543,19 @@ function render() {
         <span class="grow"></span>${buttons}
       </div>`;
     fit();
+  }
+
+  // The server can rename the file (or category) once it answers; update the
+  // header in place so the progress view and its controls stay put.
+  const glyphEl = $("p-glyph");
+  if (glyphEl.dataset.cat !== cat) {
+    glyphEl.dataset.cat = cat;
+    glyphEl.innerHTML = glyph(cat, it.filename);
+  }
+  const nameEl = $("p-name");
+  if (nameEl.textContent !== it.filename) {
+    nameEl.textContent = it.filename;
+    nameEl.title = it.filename;
   }
 
   const dir = it.path.replace(/[\\/][^\\/]*$/, "");

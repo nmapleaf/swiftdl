@@ -235,6 +235,99 @@ export function computeDownloadWindowBounds(screenHeight: number, room: number, 
   return { maxWindow, maxView };
 }
 
+/** Whether a changed work-area height invalidates the cached room and sent-height key. */
+export function screenHeightChanged(previousScreenHeight: number | null, nextScreenHeight: number): boolean {
+  return previousScreenHeight !== null && previousScreenHeight !== nextScreenHeight;
+}
+
+/** Whether a debounced window-move notification should re-query monitor room. */
+export function shouldRefreshRoomAfterMove(
+  previousScreenHeight: number | null,
+  nextScreenHeight: number,
+  room: number,
+): boolean {
+  return screenHeightChanged(previousScreenHeight, nextScreenHeight) || Number.isFinite(room);
+}
+
+/** Whether the room reported by fit_window needs a compensation pass. */
+export function shouldRefitAfterRoom(
+  previousMaxWindow: number,
+  nextMaxWindow: number,
+  height: number,
+  measured: number,
+  roomAdjusted = false,
+): boolean {
+  return !roomAdjusted
+    && nextMaxWindow !== previousMaxWindow
+    && (nextMaxWindow < height || (nextMaxWindow > previousMaxWindow && measured > height));
+}
+
+export const MAX_ROOM_REFITS = 1;
+
+/** Persistent compensation budget shared across retries and ResizeObserver callbacks. */
+export interface RoomRefitBudget {
+  refits: number;
+  lastMeasured: number | null;
+  /** Set when compensation changes view.style.maxHeight; consumed by its observer echo. */
+  ownResizePending: boolean;
+}
+
+export function createRoomRefitBudget(): RoomRefitBudget {
+  return { refits: 0, lastMeasured: null, ownResizePending: false };
+}
+
+/** Opens a fresh round on external triggers (focus, cross-screen move, screen change). */
+export function resetRoomRefitBudget(): RoomRefitBudget {
+  return { refits: 0, lastMeasured: null, ownResizePending: false };
+}
+
+/**
+ * Budget at fit entry: failure retries and the ResizeObserver echo of our own
+ * maxHeight write never reset the budget; a real measured-height change outside
+ * those does.
+ */
+export function enterRoomRefitRound(
+  budget: RoomRefitBudget,
+  measured: number,
+  options: { retrying?: boolean; fromObserver?: boolean } = {},
+): RoomRefitBudget {
+  const ownEcho = !!options.fromObserver && budget.ownResizePending;
+  const state = ownEcho ? { ...budget, ownResizePending: false } : budget;
+  if (options.retrying || ownEcho) return state;
+  if (state.lastMeasured !== null && state.lastMeasured !== measured) {
+    return { ...state, refits: 0, lastMeasured: measured };
+  }
+  return { ...state, lastMeasured: measured };
+}
+
+export interface RoomRefitPlan {
+  budget: RoomRefitBudget;
+  schedule: boolean;
+}
+
+/** Consumes the single compensation slot when a fit_window reply warrants refitting. */
+export function planRoomRefit(
+  budget: RoomRefitBudget,
+  previousMaxWindow: number,
+  nextMaxWindow: number,
+  height: number,
+  measured: number,
+  changesMaxHeight: boolean,
+): RoomRefitPlan {
+  if (budget.refits >= MAX_ROOM_REFITS
+    || !shouldRefitAfterRoom(previousMaxWindow, nextMaxWindow, height, measured, false)) {
+    return { budget, schedule: false };
+  }
+  return {
+    budget: {
+      ...budget,
+      refits: budget.refits + 1,
+      ownResizePending: budget.ownResizePending || changesMaxHeight,
+    },
+    schedule: true,
+  };
+}
+
 export interface FitRetryState {
   failedKey: FitCacheKey | null;
   retries: number;

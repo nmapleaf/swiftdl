@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openUpdatePage } from "./update-open.js";
-import { MAX_FIT_RETRIES, UPDATE_INTERVALS, acceptUpdateSnapshot, beginFitAttempt, computeDownloadWindowBounds, deriveSettingsUpdate, drainPendingUpdate, failFitAttempt, fitCacheMatches, fitResponseIsCurrent, installBusy, normalizeUpdateInterval, phaseAfterPendingUpdate, stashUpdateSnapshot, succeedFitAttempt, updateSettingsDraft, type FitRetryState, type UpdatePhase } from "./update-state.js";
+import { MAX_FIT_RETRIES, UPDATE_INTERVALS, acceptUpdateSnapshot, beginFitAttempt, computeDownloadWindowBounds, deriveSettingsUpdate, drainPendingUpdate, failFitAttempt, fitCacheMatches, fitResponseIsCurrent, installBusy, normalizeUpdateInterval, phaseAfterPendingUpdate, createRoomRefitBudget, enterRoomRefitRound, planRoomRefit, resetRoomRefitBudget, screenHeightChanged, shouldRefreshRoomAfterMove, shouldRefitAfterRoom, stashUpdateSnapshot, succeedFitAttempt, updateSettingsDraft, type FitRetryState, type UpdatePhase } from "./update-state.js";
 
 test("a failed release-page open clears its error after a successful retry", async () => {
   let error = "";
@@ -180,6 +180,62 @@ test("update snapshots received during install are stashed and drained by seq", 
   assert.equal(newVersion.versionChanged, true);
   assert.equal(newVersion.update?.version, "100.0.0");
   assert.equal(phaseAfterPendingUpdate(failed, newVersion).kind, "idle");
+});
+
+test("fit window refits only when room changes require it", () => {
+  assert.equal(shouldRefitAfterRoom(468, 780, 468, 650), true, "larger room expands previously capped content");
+  assert.equal(shouldRefitAfterRoom(468, 780, 468, 400), false, "larger room does not stretch uncapped content");
+  assert.equal(shouldRefitAfterRoom(780, 268, 780, 780), true, "smaller room shrinks below the sent height");
+  assert.equal(shouldRefitAfterRoom(780, 700, 600, 600), false, "smaller cap still above the sent height needs no refit");
+  assert.equal(shouldRefitAfterRoom(468, 468, 468, 900), false, "unchanged cap never loops");
+});
+
+test("onMoved and screenHeight triggers refresh room only when needed", () => {
+  assert.equal(screenHeightChanged(null, 720), false, "first observation already starts from room=Infinity");
+  assert.equal(screenHeightChanged(720, 720), false, "same monitor work height keeps room");
+  assert.equal(screenHeightChanged(720, 1080), true, "moving to a larger monitor resets cached room");
+  assert.equal(screenHeightChanged(1080, 720), true, "moving to a smaller monitor resets cached room");
+
+  assert.equal(shouldRefreshRoomAfterMove(720, 720, Infinity), false, "same unconstrained screen needs no extra fit");
+  assert.equal(shouldRefreshRoomAfterMove(720, 720, 500), true, "finite room from previous monitor is re-queried");
+  assert.equal(shouldRefreshRoomAfterMove(720, 1080, Infinity), true, "work-area height change refreshes even when room is Infinity");
+});
+
+test("room compensation budget survives retries and observer echoes and converges once", () => {
+  const measured = 650;
+  let budget = enterRoomRefitRound(createRoomRefitBudget(), measured);
+
+  // Initial pass at height 780 gets a smaller room (cap 468): spends the single slot.
+  const initialPlan = planRoomRefit(budget, 780, 468, 780, measured, true);
+  assert.equal(initialPlan.schedule, true);
+  budget = initialPlan.budget;
+  assert.equal(budget.refits, 1);
+  assert.equal(budget.ownResizePending, true);
+
+  // ResizeObserver echo of our own maxHeight write (even if measured shifted slightly) does not reset budget.
+  budget = enterRoomRefitRound(budget, measured + 4, { fromObserver: true });
+  assert.equal(budget.refits, 1);
+  assert.equal(budget.ownResizePending, false);
+
+  // Scheduled compensation call enters; its invoke fails and a retry runs.
+  budget = enterRoomRefitRound(budget, measured);
+  budget = enterRoomRefitRound(budget, measured, { retrying: true });
+  assert.equal(budget.refits, 1, "failure retries never refill compensation budget");
+
+  // Retry succeeds with room flipped back to a larger cap: budget already spent, so stop.
+  const oscillating = planRoomRefit(budget, 468, 780, 468, measured, true);
+  assert.equal(oscillating.schedule, false, "alternating room after retry does not schedule another compensation");
+  budget = oscillating.budget;
+
+  // Further observer echoes at the same measured height also leave it spent.
+  budget = enterRoomRefitRound(budget, measured, { fromObserver: true });
+  assert.equal(planRoomRefit(budget, 780, 468, 780, measured, true).schedule, false);
+
+  // External causes reset the budget again: real measured content change or focus/move reset.
+  const afterContent = enterRoomRefitRound(budget, measured + 120, { fromObserver: true });
+  assert.equal(afterContent.refits, 0, "genuine measured content change opens a new round");
+  assert.equal(planRoomRefit(afterContent, 780, 468, 780, measured + 120, true).schedule, true);
+  assert.equal(resetRoomRefitBudget().refits, 0, "focus or onMoved reset opens a new round");
 });
 
 test("download window bounds never exceed the reported room", () => {

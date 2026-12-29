@@ -205,6 +205,7 @@ interface TauriWindow {
   setSize(s: unknown): Promise<void>;
   isMaximized(): Promise<boolean>;
   onResized(cb: () => void): Promise<() => void>;
+  onMoved?(cb: () => void): Promise<() => void>;
   onDragDropEvent?(cb: (e: { payload: { type: string; paths?: string[] } }) => void): Promise<() => void>;
 }
 interface TauriGlobal {

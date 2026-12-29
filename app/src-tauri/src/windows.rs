@@ -1,7 +1,12 @@
 //! Small per-download windows, like IDM's: "New download" when the browser
 //! hands over a file, then live progress, then "Download complete".
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// Frameless windows on Windows 11 get a 1px light border from the system,
 /// which looks like a white frame in dark mode. Ask for no border and
@@ -49,6 +54,22 @@ const WINDOW_WIDTH: f64 = 520.0 + 2.0 * 16.0;
 
 fn is_download_card(label: &str) -> bool {
     label.starts_with("dl-") || label.starts_with("new-")
+}
+
+/// The top of a window that becomes `height` tall with its top edge staying
+/// put, so nothing already on screen moves. Where the screen (`limits`: its
+/// top and bottom) has no room below, it moves up by what is missing, and a
+/// window already dragged off the screen is never pulled back in.
+fn grow_down(top: i32, old_height: u32, height: u32, limits: (i32, i32)) -> i32 {
+    let top = i64::from(top);
+    let old_height = i64::from(old_height);
+    let height = i64::from(height);
+    let low = i64::from(limits.0);
+    let high = i64::from(limits.1);
+    let bottom = top + old_height;
+    top.min(high.max(bottom) - height)
+        .max(low.min(top))
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 /// Expands or shrinks a window around its middle, moving away from the
@@ -111,7 +132,7 @@ fn fit_geometry(
     let sides = (clamp_i32(left_edge), clamp_i32(right_edge));
     let limits = (clamp_i32(top_edge), clamp_i32(bottom_edge));
     let left = widen_around_middle(pos.0, size.0, width, sides);
-    let top = resize_around_middle(pos.1, size.1, height, limits);
+    let top = grow_down(pos.1, size.1, height, limits);
     (left, top, width, height)
 }
 
@@ -153,7 +174,7 @@ pub fn fit(w: &WebviewWindow, height: f64, ratio: f64) -> tauri::Result<f64> {
         }
         None => {
             let top =
-                resize_around_middle(pos.y, size.height, req_height, (i32::MIN, i32::MAX));
+                grow_down(pos.y, size.height, req_height, (i32::MIN, i32::MAX));
             let left =
                 widen_around_middle(pos.x, size.width, req_width, (i32::MIN, i32::MAX));
             (f64::MAX, (left, top, req_width, req_height))
@@ -301,11 +322,408 @@ where
     Ok(())
 }
 
+/// How much of the window's top drag strip must overlap a monitor's work
+/// area to count as reachable. Only the top strip counts: the main window is
+/// frameless, so seeing just its bottom edge does not let the user grab it.
+const MIN_VISIBLE_WIDTH: f64 = 80.0;
+const MIN_VISIBLE_HEIGHT: f64 = 24.0;
+const DRAG_STRIP_HEIGHT: f64 = 48.0;
+
+/// The main window's logical size limits from `tauri.conf.json` and the
+/// physical size ceiling accepted from disk.
+pub const MIN_MAIN_WIDTH: u32 = 820;
+pub const MIN_MAIN_HEIGHT: u32 = 520;
+pub const MAX_MAIN_SIZE: u32 = 16_384;
+
+/// The main window's last normal (unmaximized) position and inner size, and
+/// whether it was maximized, in physical pixels. Position pairs with
+/// `set_position` on restore and inner size with `set_size`, so the window
+/// does not grow by its frame or shadow margins on every restart. Kept in
+/// `window.json` beside `settings.json`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MainWindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MonitorArea {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+fn valid_window_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn clamped_main_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let scale = valid_window_scale(scale);
+    let min_width = ((f64::from(MIN_MAIN_WIDTH) * scale).round() as u32).min(MAX_MAIN_SIZE);
+    let min_height = ((f64::from(MIN_MAIN_HEIGHT) * scale).round() as u32).min(MAX_MAIN_SIZE);
+    (width.max(min_width), height.max(min_height))
+}
+
+/// Picks the monitor whose top drag strip overlap is largest among those
+/// with a grabbable strip, and clamps the restored size to that monitor's
+/// scale. With no monitors to check against, `fallback_scale` is used.
+fn restored_rect(
+    state: &MainWindowState,
+    monitors: &[MonitorArea],
+    fallback_scale: f64,
+) -> Option<(i32, i32, u32, u32)> {
+    if state.width == 0
+        || state.height == 0
+        || state.width > MAX_MAIN_SIZE
+        || state.height > MAX_MAIN_SIZE
+    {
+        return None;
+    }
+    if monitors.is_empty() {
+        let (width, height) = clamped_main_size(state.width, state.height, fallback_scale);
+        return Some((state.x, state.y, width, height));
+    }
+
+    let left = i64::from(state.x);
+    let top = i64::from(state.y);
+    let mut best: Option<(i64, f64)> = None;
+    for m in monitors {
+        let scale = valid_window_scale(m.scale);
+        // Score monitors on the raw saved rect so a neighbor's larger DPI
+        // minimum cannot inflate overlap before a target is chosen.
+        let strip_height = ((DRAG_STRIP_HEIGHT * scale).round() as i64)
+            .max(1)
+            .min(i64::from(state.height));
+        let strip_bottom = top + strip_height;
+        let right = left + i64::from(state.width);
+        let overlap_w =
+            (right.min(i64::from(m.x) + i64::from(m.width)) - left.max(i64::from(m.x))).max(0);
+        let overlap_h =
+            (strip_bottom.min(i64::from(m.y) + i64::from(m.height)) - top.max(i64::from(m.y))).max(0);
+        let min_visible_w = ((MIN_VISIBLE_WIDTH * scale).round() as i64).max(1);
+        let min_visible_h = ((MIN_VISIBLE_HEIGHT * scale).round() as i64).max(1);
+        if overlap_w >= min_visible_w && overlap_h >= min_visible_h {
+            let area = overlap_w * overlap_h;
+            if best.is_none_or(|(prev_area, _)| area > prev_area) {
+                best = Some((area, scale));
+            }
+        }
+    }
+
+    best.map(|(_, scale)| {
+        let (width, height) = clamped_main_size(state.width, state.height, scale);
+        (state.x, state.y, width, height)
+    })
+}
+
+fn main_window_path<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("window.json"))
+}
+
+fn load_main_state(app: &AppHandle) -> Option<MainWindowState> {
+    let raw = std::fs::read_to_string(main_window_path(app)?).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// A snapshot of the main window taken by `remember_main`.
+#[derive(Clone, Copy, Debug)]
+struct MainWindowSample {
+    minimized: bool,
+    visible: bool,
+    maximized: bool,
+    rect: Option<(i32, i32, u32, u32)>,
+    work_area: Option<(u32, u32)>,
+}
+
+/// Tracks the main window's latest known geometry and decides when it is
+/// worth writing to disk. Pure state machine so timing and event ordering
+/// edge cases are unit-tested without a window or filesystem.
+struct MainWindowTracker {
+    restored: bool,
+    awaiting_maximize: Option<Instant>,
+    normal: Option<(i32, i32, u32, u32)>,
+    prev_normal: Option<(i32, i32, u32, u32)>,
+    maximized: bool,
+    last_written: Option<(MainWindowState, Instant)>,
+}
+
+impl MainWindowTracker {
+    const fn new() -> Self {
+        Self {
+            restored: false,
+            awaiting_maximize: None,
+            normal: None,
+            prev_normal: None,
+            maximized: false,
+            last_written: None,
+        }
+    }
+
+    fn finish_restore(
+        &mut self,
+        restored_normal: Option<(i32, i32, u32, u32)>,
+        maximized: bool,
+        now: Instant,
+    ) {
+        self.restored = true;
+        self.prev_normal = None;
+        // Disk still holds the file's values; only an actual write records
+        // `last_written`, so clamped/restored-in-memory state is never marked
+        // as already persisted.
+        self.last_written = None;
+        self.normal = restored_normal.filter(|r| r.2 > 0 && r.3 > 0);
+        self.maximized = maximized;
+        self.awaiting_maximize = maximized.then_some(now);
+    }
+
+    fn observe(&mut self, sample: MainWindowSample, now: Instant) {
+        if !self.restored || sample.minimized || !sample.visible {
+            return;
+        }
+        if let Some(since) = self.awaiting_maximize {
+            if sample.maximized {
+                self.awaiting_maximize = None;
+            } else if now.saturating_duration_since(since) >= Duration::from_millis(2000) {
+                self.awaiting_maximize = None;
+            } else {
+                // Transitional non-maximized event before async maximize lands.
+                return;
+            }
+        }
+
+        if sample.maximized {
+            if !self.maximized {
+                // Only a transient size already covering the whole work area
+                // is treated as Windows' pre-WM_SIZE maximize geometry. Real
+                // user moves of a smaller window are never rolled back by time.
+                if let (Some((work_w, work_h)), Some(normal), Some(prev)) =
+                    (sample.work_area, self.normal, self.prev_normal)
+                {
+                    if work_w > 0
+                        && work_h > 0
+                        && normal.2 >= work_w
+                        && normal.3 >= work_h
+                        && (prev.2 < work_w || prev.3 < work_h)
+                    {
+                        self.normal = Some(prev);
+                    }
+                }
+            }
+            self.maximized = true;
+        } else {
+            self.maximized = false;
+            if let Some(rect) = sample.rect {
+                if rect.2 > 0 && rect.3 > 0 && self.normal != Some(rect) {
+                    self.prev_normal = self.normal;
+                    self.normal = Some(rect);
+                }
+            }
+        }
+    }
+
+    fn candidate(&self) -> Option<MainWindowState> {
+        if self.normal.is_none() && !self.maximized {
+            return None;
+        }
+        let (x, y, width, height) = self.normal.unwrap_or((0, 0, 0, 0));
+        Some(MainWindowState {
+            x,
+            y,
+            width,
+            height,
+            maximized: self.maximized,
+        })
+    }
+
+    fn should_write(&self, state: MainWindowState, force: bool, now: Instant) -> bool {
+        let Some((last, at)) = self.last_written else {
+            return true;
+        };
+        if last == state {
+            return false;
+        }
+        if force {
+            return true;
+        }
+        state.maximized != last.maximized
+            || now.saturating_duration_since(at) >= Duration::from_millis(400)
+    }
+
+    fn record_written(&mut self, state: MainWindowState, now: Instant) {
+        self.last_written = Some((state, now));
+    }
+}
+
+static MAIN_TRACKER: Mutex<MainWindowTracker> = Mutex::new(MainWindowTracker::new());
+static LAST_SAVE_ERROR: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// Same atomic replacement as `manager::save_json`: write a sibling temp
+/// file, then rename it over `window.json`.
+fn write_main_state(path: &Path, state: &MainWindowState) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn save_main_state<R: tauri::Runtime>(app: &AppHandle<R>, state: &MainWindowState) -> io::Result<()> {
+    let result = match main_window_path(app) {
+        Some(path) => write_main_state(&path, state),
+        None => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "app data directory unavailable",
+        )),
+    };
+    result.map_err(|e| {
+        let msg = e.to_string();
+        let should_log = match LAST_SAVE_ERROR.lock() {
+            Ok(mut last) => {
+                let now = Instant::now();
+                let repeat = last
+                    .as_ref()
+                    .is_some_and(|(prev, at)| prev == &msg && now.saturating_duration_since(*at) < Duration::from_secs(60));
+                if !repeat {
+                    *last = Some((msg, now));
+                }
+                !repeat
+            }
+            Err(_) => true,
+        };
+        if should_log {
+            crate::log::line(&format!("could not save main window state: {e}"));
+        }
+        e
+    })
+}
+
+/// Restores the main window's saved geometry and maximized state in `setup`,
+/// before the window is shown. Marks the tracker restored on every exit path.
+pub fn restore_main(app: &AppHandle) {
+    struct RestoreGuard {
+        normal: Option<(i32, i32, u32, u32)>,
+        maximized: bool,
+    }
+    impl Drop for RestoreGuard {
+        fn drop(&mut self) {
+            if let Ok(mut tracker) = MAIN_TRACKER.lock() {
+                tracker.finish_restore(self.normal, self.maximized, Instant::now());
+            }
+        }
+    }
+    let mut guard = RestoreGuard { normal: None, maximized: false };
+
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(state) = load_main_state(app) else {
+        return;
+    };
+    let monitors: Vec<MonitorArea> = w
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let area = m.work_area();
+            MonitorArea {
+                x: area.position.x,
+                y: area.position.y,
+                width: area.size.width,
+                height: area.size.height,
+                scale: m.scale_factor(),
+            }
+        })
+        .collect();
+    let rect = restored_rect(&state, &monitors, w.scale_factor().unwrap_or(1.0));
+    if let Some((x, y, width, height)) = rect {
+        // Move to the target monitor first so Windows' WM_DPICHANGED scale
+        // change does not rescale an already-applied physical size.
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.set_size(PhysicalSize::new(width, height));
+    }
+    if state.maximized {
+        let _ = w.maximize();
+    }
+    guard.normal = rect;
+    guard.maximized = state.maximized;
+}
+
+/// Records the main window's latest state on every event (even when disk
+/// writes are throttled) and persists when due or forced. Minimized or hidden
+/// windows are not sampled, but a forced save still flushes newer in-memory
+/// state that never reached disk.
+pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>, force: bool) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let minimized = w.is_minimized().unwrap_or(false);
+    let visible = w.is_visible().unwrap_or(false);
+    let is_maximized = w.is_maximized().unwrap_or(false);
+    let rect = if !minimized && visible && !is_maximized {
+        match (w.outer_position(), w.inner_size()) {
+            (Ok(pos), Ok(size)) if size.width > 0 && size.height > 0 => {
+                Some((pos.x, pos.y, size.width, size.height))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let work_area = if !minimized && visible {
+        w.current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| (m.work_area().size.width, m.work_area().size.height))
+    } else {
+        None
+    };
+    let now = Instant::now();
+    let Ok(mut tracker) = MAIN_TRACKER.lock() else {
+        return;
+    };
+    tracker.observe(
+        MainWindowSample {
+            minimized,
+            visible,
+            maximized: is_maximized,
+            rect,
+            work_area,
+        },
+        now,
+    );
+    let Some(state) = tracker.candidate() else {
+        return;
+    };
+    if tracker.should_write(state, force, now) && save_main_state(app, &state).is_ok() {
+        tracker.record_written(state, now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        fit_geometry, is_download_card, page_scale, resize_around_middle, widen_around_middle,
+        fit_geometry, grow_down, is_download_card, page_scale, resize_around_middle, restored_rect,
+        widen_around_middle, write_main_state, MainWindowSample, MainWindowState, MainWindowTracker,
+        MonitorArea, MAX_MAIN_SIZE, MIN_MAIN_HEIGHT, MIN_MAIN_WIDTH,
     };
+
+    fn mon(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorArea {
+        MonitorArea { x, y, width: w, height: h, scale }
+    }
+    use std::time::{Duration, Instant};
 
     #[test]
     fn download_cards_are_the_dl_and_new_windows() {
@@ -387,6 +805,402 @@ mod tests {
     }
 
     #[test]
+    fn grow_down_keeps_top_anchored_and_yields_at_the_bottom_edge() {
+        let screen = (0, 1040);
+        assert_eq!(grow_down(240, 560, 300, screen), 240);
+        assert_eq!(grow_down(240, 300, 788, screen), 240);
+        // No room below: move up only by what is missing, never past the top.
+        assert_eq!(grow_down(500, 300, 640, screen), 400);
+        assert_eq!(grow_down(500, 300, 1200, screen), 0);
+        // Dragged partly off the screen is not pulled back in.
+        assert_eq!(grow_down(-50, 300, 560, screen), -50);
+        assert_eq!(grow_down(900, 300, 280, screen), 900);
+        assert_eq!(grow_down(900, 300, 560, screen), 640);
+        // An unknown screen.
+        assert_eq!(grow_down(370, 300, 560, (i32::MIN, i32::MAX)), 370);
+    }
+
+    #[test]
+    fn grow_down_extreme_values_have_exact_expected_coordinates() {
+        let min = i32::MIN;
+        let max = i32::MAX;
+        let cases = [
+            (max, 0, 0, (min, max), max),
+            (min, 100, 200, (min, max), min),
+            (max, 100, 200, (min, max), max - 100),
+            (min, 0, u32::MAX, (min, max), min),
+            (max - 10, u32::MAX, 500, (0, 1040), max - 10),
+            (min + 10, 0, u32::MAX, (-100, 1040), min + 10),
+            (max, u32::MAX, 1, (0, max), max),
+            (max - 5, 100, 300, (min, max), max - 205),
+        ];
+        for (top, old_height, height, limits, expected) in cases {
+            assert_eq!(
+                grow_down(top, old_height, height, limits),
+                expected,
+                "top={top}, old_height={old_height}, height={height}, limits={limits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_visible_saved_rect_is_restored_as_saved() {
+        let state = MainWindowState { x: 100, y: 80, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&state, &[mon(0, 0, 1920, 1040, 1.0)], 1.0), Some((100, 80, 860, 560)));
+    }
+
+    #[test]
+    fn a_saved_rect_off_every_screen_or_only_a_sliver_is_not_restored() {
+        let monitors = [mon(0, 0, 1920, 1040, 1.0)];
+        let state = MainWindowState { x: 3000, y: 80, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&state, &monitors, 1.0), None);
+        let sliver_w = MainWindowState { x: 1880, y: 80, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&sliver_w, &monitors, 1.0), None);
+        let sliver_h = MainWindowState { x: 100, y: 1017, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&sliver_h, &monitors, 1.0), None);
+        assert_eq!(restored_rect(&sliver_h, &[], 1.0), Some((100, 1017, 860, 560)));
+    }
+
+    #[test]
+    fn a_window_with_only_its_bottom_40px_above_the_monitor_is_rejected() {
+        let monitors = [mon(0, 0, 1920, 1040, 1.0)];
+        let bottom_only = MainWindowState { x: 200, y: -520, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&bottom_only, &monitors, 1.0), None);
+        let top_grabbable = MainWindowState { x: 200, y: 1000, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&top_grabbable, &monitors, 1.0), Some((200, 1000, 860, 560)));
+        let exact_strip = MainWindowState { x: 200, y: -24, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&exact_strip, &monitors, 1.0), Some((200, -24, 860, 560)));
+        let short_strip = MainWindowState { y: -25, ..exact_strip };
+        assert_eq!(restored_rect(&short_strip, &monitors, 1.0), None);
+    }
+
+    #[test]
+    fn a_saved_rect_on_a_secondary_screen_to_the_left_or_straddling_is_restored() {
+        let monitors = [mon(0, 0, 1920, 1040, 1.0), mon(-1280, 0, 1280, 1024, 1.0)];
+        let state = MainWindowState { x: -1000, y: 100, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&state, &monitors, 1.0), Some((-1000, 100, 860, 560)));
+        let straddling = MainWindowState { x: -40, y: 100, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&straddling, &monitors, 1.0), Some((-40, 100, 860, 560)));
+    }
+
+    #[test]
+    fn a_saved_rect_is_raised_to_the_minimum_size() {
+        let state = MainWindowState { x: 100, y: 80, width: 400, height: 300, maximized: false };
+        assert_eq!(
+            restored_rect(&state, &[mon(0, 0, 1920, 1040, 1.0)], 1.0),
+            Some((100, 80, MIN_MAIN_WIDTH, MIN_MAIN_HEIGHT))
+        );
+        assert_eq!(MIN_MAIN_WIDTH, 820);
+        assert_eq!(MIN_MAIN_HEIGHT, 520);
+    }
+
+    #[test]
+    fn a_saved_rect_scales_minimum_size_and_rejects_absurd_dimensions() {
+        let state = MainWindowState { x: 100, y: 80, width: 400, height: 300, maximized: false };
+        let hi_dpi = [mon(0, 0, 3840, 2160, 2.0)];
+        assert_eq!(restored_rect(&state, &hi_dpi, 1.0), Some((100, 80, 1640, 1040)));
+        assert_eq!(restored_rect(&state, &[], 2.0), Some((100, 80, 1640, 1040)));
+        // Invalid scales fall back to 1.0.
+        for bad_scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(restored_rect(&state, &[], bad_scale), Some((100, 80, 820, 520)));
+            assert_eq!(
+                restored_rect(&state, &[mon(0, 0, 3840, 2160, bad_scale)], 1.0),
+                Some((100, 80, 820, 520))
+            );
+        }
+        for bad in [
+            MainWindowState { width: u32::MAX, ..state },
+            MainWindowState { height: u32::MAX, ..state },
+            MainWindowState { width: MAX_MAIN_SIZE + 1, ..state },
+            MainWindowState { height: MAX_MAIN_SIZE + 1, ..state },
+        ] {
+            assert_eq!(restored_rect(&bad, &hi_dpi, 2.0), None);
+            assert_eq!(restored_rect(&bad, &[], 1.0), None);
+        }
+    }
+
+    #[test]
+    fn mixed_dpi_uses_the_best_matching_monitors_scale_for_strip_and_minimum_size() {
+        // Main monitor 100%, secondary monitor to its right at 200%.
+        let monitors = [mon(0, 0, 1920, 1080, 1.0), mon(1920, 0, 3840, 2160, 2.0)];
+        // At 200% the 96px strip reaches y=56, so 56px of it overlaps the work
+        // area (>= 24*2 = 48px minimum); at 100% only 8px would overlap.
+        let state = MainWindowState { x: 2000, y: -40, width: 900, height: 600, maximized: false };
+        assert_eq!(restored_rect(&state, &monitors, 1.0), Some((2000, -40, 1640, 1040)));
+
+        // A window wholly on the 100% monitor is never scored with the 200%
+        // monitor's minimum size and wrongly pulled onto 200%.
+        let on_left = MainWindowState { x: 1000, y: 100, width: 820, height: 520, maximized: false };
+        assert_eq!(restored_rect(&on_left, &monitors, 1.0), Some((1000, 100, 820, 520)));
+
+        // When two monitors both qualify, pick the one with larger strip overlap.
+        let straddling = MainWindowState { x: 1600, y: 100, width: 1600, height: 900, maximized: false };
+        assert_eq!(restored_rect(&straddling, &monitors, 1.0), Some((1600, 100, 1640, 1040)));
+    }
+
+    #[test]
+    fn a_partly_visible_saved_rect_is_restored() {
+        let monitors = [mon(0, 0, 1920, 1040, 1.0)];
+        let state = MainWindowState { x: 1600, y: 800, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&state, &monitors, 1.0), Some((1600, 800, 860, 560)));
+        let edge = MainWindowState { x: 1840, y: 1000, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&edge, &monitors, 1.0), Some((1840, 1000, 860, 560)));
+    }
+
+    #[test]
+    fn a_saved_rect_with_no_size_is_not_restored() {
+        let monitors = [mon(0, 0, 1920, 1040, 1.0)];
+        for state in [
+            MainWindowState::default(),
+            MainWindowState { x: 100, y: 80, width: 0, height: 560, maximized: false },
+            MainWindowState { x: 100, y: 80, width: 860, height: 0, maximized: false },
+        ] {
+            assert_eq!(restored_rect(&state, &monitors, 1.0), None);
+            assert_eq!(restored_rect(&state, &[], 1.0), None);
+        }
+    }
+
+    #[test]
+    fn a_saved_rect_with_no_monitors_to_check_is_trusted() {
+        let state = MainWindowState { x: 3000, y: -900, width: 860, height: 560, maximized: false };
+        assert_eq!(restored_rect(&state, &[], 1.0), Some((3000, -900, 860, 560)));
+    }
+
+    fn normal_sample(x: i32, y: i32, w: u32, h: u32) -> MainWindowSample {
+        MainWindowSample {
+            minimized: false,
+            visible: true,
+            maximized: false,
+            rect: Some((x, y, w, h)),
+            work_area: Some((1920, 1040)),
+        }
+    }
+
+    fn maximized_sample() -> MainWindowSample {
+        MainWindowSample {
+            minimized: false,
+            visible: true,
+            maximized: true,
+            rect: None,
+            work_area: Some((1920, 1040)),
+        }
+    }
+
+    #[test]
+    fn tracker_updates_memory_immediately_and_throttles_only_disk_writes() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.observe(normal_sample(100, 100, 820, 520), t0);
+        assert_eq!(tracker.candidate(), None, "saves before restore are ignored");
+
+        tracker.finish_restore(None, false, t0);
+        tracker.observe(normal_sample(100, 100, 820, 520), t0);
+        let first = tracker.candidate().unwrap();
+        assert!(tracker.should_write(first, false, t0));
+        tracker.record_written(first, t0);
+
+        tracker.observe(normal_sample(140, 120, 820, 520), t0 + Duration::from_millis(100));
+        assert_eq!(tracker.normal, Some((140, 120, 820, 520)), "memory is never throttled");
+        let dragged = tracker.candidate().unwrap();
+        assert!(!tracker.should_write(dragged, false, t0 + Duration::from_millis(399)));
+        assert!(tracker.should_write(dragged, false, t0 + Duration::from_millis(400)));
+        assert!(tracker.should_write(dragged, true, t0 + Duration::from_millis(101)));
+    }
+
+    #[test]
+    fn tracker_drag_then_maximize_during_throttle_writes_the_dragged_bounds() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(None, false, t0);
+        tracker.observe(normal_sample(100, 100, 820, 520), t0);
+        let initial = tracker.candidate().unwrap();
+        tracker.record_written(initial, t0);
+
+        tracker.observe(normal_sample(160, 140, 860, 540), t0 + Duration::from_millis(100));
+        assert!(!tracker.should_write(tracker.candidate().unwrap(), false, t0 + Duration::from_millis(100)));
+
+        let at = t0 + Duration::from_millis(200);
+        tracker.observe(maximized_sample(), at);
+        let candidate = tracker.candidate().unwrap();
+        assert_eq!((candidate.x, candidate.y, candidate.width, candidate.height), (160, 140, 860, 540));
+        assert!(candidate.maximized);
+        assert!(tracker.should_write(candidate, false, at), "maximized flip writes immediately");
+        tracker.record_written(candidate, at);
+        assert!(!tracker.should_write(candidate, false, at + Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn tracker_drag_then_minimize_or_hide_and_force_quit_flushes_latest_position() {
+        for minimize in [true, false] {
+            let mut tracker = MainWindowTracker::new();
+            let t0 = Instant::now();
+            tracker.finish_restore(None, false, t0);
+            tracker.observe(normal_sample(100, 100, 820, 520), t0);
+            let initial = tracker.candidate().unwrap();
+            tracker.record_written(initial, t0);
+
+            tracker.observe(normal_sample(240, 200, 860, 540), t0 + Duration::from_millis(50));
+            assert!(!tracker.should_write(tracker.candidate().unwrap(), false, t0 + Duration::from_millis(50)));
+
+            let hidden_sample = MainWindowSample {
+                minimized: minimize,
+                visible: !minimize,
+                maximized: false,
+                rect: None,
+                work_area: None,
+            };
+            tracker.observe(hidden_sample, t0 + Duration::from_millis(80));
+            let candidate = tracker.candidate().unwrap();
+            assert_eq!((candidate.x, candidate.y, candidate.width, candidate.height), (240, 200, 860, 540));
+            assert!(tracker.should_write(candidate, true, t0 + Duration::from_millis(90)));
+            tracker.record_written(candidate, t0 + Duration::from_millis(90));
+            assert!(!tracker.should_write(candidate, true, t0 + Duration::from_millis(200)));
+        }
+    }
+
+    #[test]
+    fn tracker_restore_maximized_ignores_transitional_normal_events() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((-220, 40, 900, 600)), true, t0);
+        assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
+        assert!(tracker.maximized);
+        assert_eq!(tracker.last_written, None);
+
+        tracker.observe(normal_sample(0, 0, 1120, 700), t0 + Duration::from_millis(50));
+        assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
+        assert!(tracker.maximized, "transitional event must not clear maximized");
+
+        tracker.observe(maximized_sample(), t0 + Duration::from_millis(120));
+        assert_eq!(tracker.awaiting_maximize, None);
+        assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
+    }
+
+    #[test]
+    fn maximized_without_restored_normal_restarts_into_awaiting_maximize() {
+        // First session: no normal coordinates ever known, maximized quit writes
+        // width/height 0 with maximized=true.
+        let mut first = MainWindowTracker::new();
+        let t0 = Instant::now();
+        first.finish_restore(None, true, t0);
+        let saved = first.candidate().unwrap();
+        assert!(saved.maximized && saved.width == 0 && saved.height == 0);
+        assert!(first.should_write(saved, true, t0));
+        first.record_written(saved, t0);
+        let on_disk = serde_json::to_string(&saved).unwrap();
+
+        // Next launch: restored_rect rejects width=0, but maximized=true must
+        // still enter awaiting_maximize and keep transitional events out.
+        let loaded: MainWindowState = serde_json::from_str(&on_disk).unwrap();
+        let restored_normal = restored_rect(&loaded, &[], 1.0);
+        assert_eq!(restored_normal, None);
+        let mut second = MainWindowTracker::new();
+        let t1 = t0 + Duration::from_secs(10);
+        second.finish_restore(restored_normal, loaded.maximized, t1);
+        assert!(second.maximized);
+        assert_eq!(second.awaiting_maximize, Some(t1));
+
+        second.observe(normal_sample(40, 60, 860, 560), t1 + Duration::from_millis(50));
+        assert_eq!(second.normal, None, "transitional geometry is not stored as normal");
+        assert!(second.maximized);
+        assert!(second.candidate().unwrap().maximized);
+
+        second.observe(maximized_sample(), t1 + Duration::from_millis(100));
+        assert_eq!(second.awaiting_maximize, None);
+        assert!(second.maximized);
+    }
+
+    #[test]
+    fn tracker_awaiting_maximize_times_out_after_two_seconds() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((-220, 40, 900, 600)), true, t0);
+
+        tracker.observe(normal_sample(30, 50, 1000, 700), t0 + Duration::from_millis(1999));
+        assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
+        assert!(tracker.maximized);
+
+        tracker.observe(normal_sample(30, 50, 1000, 700), t0 + Duration::from_millis(2000));
+        assert_eq!(tracker.awaiting_maximize, None);
+        assert_eq!(tracker.normal, Some((30, 50, 1000, 700)));
+        assert!(!tracker.maximized);
+    }
+
+    #[test]
+    fn tracker_keeps_real_dragged_position_even_when_maximized_within_10_or_79ms() {
+        for delta_ms in [10u64, 50, 79] {
+            let mut tracker = MainWindowTracker::new();
+            let t0 = Instant::now();
+            tracker.finish_restore(Some((100, 100, 860, 560)), false, t0);
+            tracker.observe(normal_sample(250, 180, 860, 560), t0);
+            let at = t0 + Duration::from_millis(delta_ms);
+            tracker.observe(maximized_sample(), at);
+            assert_eq!(
+                tracker.normal,
+                Some((250, 180, 860, 560)),
+                "real drag {delta_ms}ms before maximize must not be rolled back"
+            );
+        }
+    }
+
+    #[test]
+    fn tracker_rolls_back_only_work_area_covering_transition_geometry() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((100, 100, 860, 560)), false, t0);
+
+        // Transitional size covers the whole work area, unlike prev_normal.
+        tracker.observe(normal_sample(0, 0, 1920, 1040), t0 + Duration::from_millis(5));
+        tracker.observe(maximized_sample(), t0 + Duration::from_millis(7));
+        assert_eq!(tracker.normal, Some((100, 100, 860, 560)));
+
+        // Width alone covering work_area is not enough.
+        let mut partial = MainWindowTracker::new();
+        partial.finish_restore(Some((100, 100, 860, 560)), false, t0);
+        partial.observe(normal_sample(0, 0, 1920, 900), t0 + Duration::from_millis(5));
+        partial.observe(maximized_sample(), t0 + Duration::from_millis(7));
+        assert_eq!(partial.normal, Some((0, 0, 1920, 900)));
+    }
+
+    #[test]
+    fn write_main_state_creates_parents_replaces_and_reports_errors() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "swiftdl-window-state-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("nested").join("window.json");
+        let first = MainWindowState { x: 1, y: 2, width: 860, height: 560, maximized: false };
+        let second = MainWindowState { x: 3, y: 4, width: 900, height: 600, maximized: true };
+        write_main_state(&path, &first).unwrap();
+        write_main_state(&path, &second).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<MainWindowState>(&raw).unwrap(), second);
+        assert!(!path.with_extension("json.tmp").exists());
+
+        // Parent component is a regular file, so create_dir_all must fail.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        assert!(write_main_state(&blocker.join("window.json"), &first).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_main_window_state_round_trips_and_tolerates_partial_files() {
+        let state = MainWindowState { x: -100, y: 80, width: 860, height: 560, maximized: true };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"maximized\":true"));
+        assert_eq!(serde_json::from_str::<MainWindowState>(&json).unwrap(), state);
+        assert_eq!(
+            serde_json::from_str::<MainWindowState>(r#"{"width":860,"height":560}"#).unwrap(),
+            MainWindowState { x: 0, y: 0, width: 860, height: 560, maximized: false }
+        );
+        assert_eq!(serde_json::from_str::<MainWindowState>("{}").unwrap(), MainWindowState::default());
+    }
+
+    #[test]
     fn fit_geometry_clamps_the_first_scaled_request_and_stays_inside() {
         let work_area = (0, 0, 1000, 720);
         // Initial top=80, height=560; zoom 2.0 requests physical 960,
@@ -403,7 +1217,13 @@ mod tests {
         let (_, top2, _, height2) =
             fit_geometry((left, top), (width, height), width, 656, work_area);
         assert_eq!(height2, 656);
-        assert!(top2 >= 0);
+        assert_eq!(top2, top);
         assert!(top2 + height2 as i32 <= 720);
+
+        // Growing from an interior top edge keeps that top edge fixed.
+        let (_, anchored_top, _, anchored_h) =
+            fit_geometry((100, 120), (552, 400), 552, 500, work_area);
+        assert_eq!(anchored_top, 120);
+        assert_eq!(anchored_h, 500);
     }
 }

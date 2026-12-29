@@ -209,6 +209,7 @@ pub fn ai_setup(m: Mgr, enable: bool) -> crate::mcp::Setup {
 #[tauri::command]
 pub fn restart_app(m: Mgr) {
     m.save();
+    crate::windows::remember_main(m.app_handle(), true);
     m.app_handle().restart();
 }
 
@@ -499,6 +500,7 @@ pub async fn install_update(m: Mgr<'_>, version: String, attempt: u64) -> Result
             crate::log::line(&format!("update install failed: {e:#}"));
             return Err(format!("{e:#}"));
         }
+        crate::windows::remember_main(m.app_handle(), true);
         m.app_handle().exit(0);
         Ok(())
     } else {

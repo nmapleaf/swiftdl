@@ -1,6 +1,7 @@
 // SwiftDL main window. Talks to the Rust backend through api.ts; opened
 // in a normal browser, mock.ts stands in for the backend.
 
+import "./focus";
 import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, UpdateSnapshot, PhoneLink, AiSetup, PowerEvent } from "./api";
