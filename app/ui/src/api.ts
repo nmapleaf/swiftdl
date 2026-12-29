@@ -89,6 +89,12 @@ export interface Settings {
   apiSecret: string;
   /** Let other devices on the network reach the API and the web remote. */
   apiLan: boolean;
+  /** Check for a newer release automatically. */
+  autoCheckUpdates: boolean;
+  /** Hours between automatic update checks (1, 6, 12 or 24). */
+  updateIntervalHours: number;
+  /** Version the user skipped; empty = none. */
+  skippedUpdateVersion: string;
 }
 
 export interface Incoming {
@@ -103,7 +109,8 @@ export interface Incoming {
 }
 
 export interface AppState { items: Item[]; settings: Settings; pending: Incoming[]; version: string }
-export interface UpdateInfo { version: string; page: string; size: number; canInstall: boolean }
+export interface UpdateInfo { version: string; page: string; notes: string; size: number; canInstall: boolean }
+export interface UpdateSnapshot { seq: number; update: UpdateInfo | null }
 export type PowerCountdown = { action: "sleep" | "shutdown"; left: number };
 export type PowerEvent = { id: number; countdown: PowerCountdown | null };
 /** Phone pairing: "ready" with a link and QR code, or why not. */
@@ -170,14 +177,18 @@ export interface Commands {
   confirm_info: [{ token: number }, Incoming | null];
   forget_confirm: [{ token: number }, void];
   show_main: [void, void];
-  check_update: [void, UpdateInfo | null];
+  check_update: [void, UpdateSnapshot];
+  get_update: [void, UpdateSnapshot];
+  set_skipped_update_version: [{ version: string; onlyIfEmpty?: boolean }, void];
   install_update: [{ version: string; attempt: number }, void];
+  fit_window: [{ height: number; ratio: number }, number];
 }
 export interface Events {
   downloads: Item[];
   settings: Settings;
   incoming: unknown;
   power: PowerEvent;
+  update: UpdateSnapshot;
   "update-progress": { attempt: number; phase: "downloading" | "verifying" | "starting"; downloaded: number; total: number | null };
 }
 

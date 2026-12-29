@@ -7,6 +7,7 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- The tray keeps checking for SwiftDL updates in the background; Settings adds an automatic check toggle and check interval, and switches the update button to install and restart (or get it) when a release is available.
 - Plain HTTP downloads, direct media downloads and streams share the same global `SpeedLimiter` token bucket; BitTorrent sessions are limited independently through `librqbit` (minimum 16 KiB/s), and `yt-dlp` processes follow the configured limit independently (a running `yt-dlp` picks up a changed limit on its next start) (#93).
 - Video sites other than YouTube download direct video and audio streams with SwiftDL's multi-connection engine; a direct video track uses the format's own `http_chunk_size`, with YouTube falling back to 16 connections and other sites to 8 connections when it is absent, while a separate audio track uses 2 connections (#93).
 
@@ -20,6 +21,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Windows downloads mark new `.part` files as sparse and check free disk space before preallocating, avoiding long stalls and double zero-filling; a failed save keeps paused downloads and their original error (#57).
 - The HTTP file download engine only sends the original site's `Cookie`, `Authorization`, `Proxy-Authorization` and `Referer` headers to URLs with the same scheme, host and port; third-party mirrors, cross-origin redirects and manually changed cross-origin links receive none (#92A).
 - Sleep and shutdown after all downloads finish now wait for a 60-second countdown you can cancel in SwiftDL, with a banner showing the armed action; restarting clears a leftover sleep or shutdown choice (#69).
+- The download window is no longer clipped at the bottom when Windows' accessibility "Text size" is above 100% (#95).
 
 ## [0.6.8] - 2026-12-27
 

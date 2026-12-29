@@ -5,11 +5,12 @@
 
 import "./styles.css";
 import "./download.css";
-import { invoke, listen, currentWindow, logicalSize, $ } from "./api";
+import { invoke, listen, currentWindow, $ } from "./api";
 import type { Item, Incoming, Header, MediaInfo, TorrentInfo, AddRequest, ProbeInfo, Settings, Quality } from "./api";
 import { icon, CATS, catOf, catDir, bytes, speed, dur, esc, host, catInfo, segBar } from "./util";
 import { normalizeLanguage, translate, messages, type MessageKey } from "./i18n";
 import { safeName, safeFileName } from "./links";
+import { MAX_FIT_RETRIES, beginFitAttempt, computeDownloadWindowBounds, failFitAttempt, fitCacheMatches, fitResponseIsCurrent, succeedFitAttempt, type FitCacheKey, type FitRetryState } from "./update-state";
 
 let language = normalizeLanguage(null);
 const t = (key: MessageKey, values: Record<string, string | number> = {}) => translate(language, key, values);
@@ -31,18 +32,57 @@ let confirmation: ProbeInfo | MediaInfo | TorrentInfo | null = null;
 let confirmationError = "";
 let torrentSelected: number[] = [];
 
-// The window grows and shrinks to fit what it shows.
-let lastFittedHeight = 0;
-const fit = (force = false) => {
-  const win = currentWindow(), Size = logicalSize();
-  if (!win || !Size) return;
+// The window grows and shrinks to fit what it shows. The backend fits the
+// native window and reports the screen room left in page pixels, so display
+// scaling (Windows text size above 100%) cannot clip the bottom (#95).
+let room = Infinity;
+let lastFit: FitCacheKey | null = null;
+let fitSeq = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let fitRetry: FitRetryState = { failedKey: null, retries: 0, pending: false };
+const fit = (force = false, retrying = false) => {
+  if (!currentWindow()) return;
   const bar = document.querySelector<HTMLElement>(".w-bar");
+  const ratio = window.devicePixelRatio || 1;
+  const screenHeight = typeof screen?.availHeight === "number" && screen.availHeight > 0 ? screen.availHeight : 812;
+  const barHeight = bar?.offsetHeight || 36;
+  const bounds = computeDownloadWindowBounds(screenHeight, room, barHeight);
+  view.style.maxHeight = `${bounds.maxView}px`;
   const measured = Math.ceil(view.scrollHeight + (bar?.offsetHeight || 0) + 32);
-  const available = typeof screen?.availHeight === "number" && screen.availHeight > 0 ? screen.availHeight - 32 : 780;
-  const height = Math.min(780, Math.max(240, available), measured);
-  if (!force && height === lastFittedHeight) return;
-  lastFittedHeight = height;
-  Promise.resolve(win.setSize(new Size(552, height))).catch(() => { lastFittedHeight = 0; setTimeout(() => fit(true), 400); });
+  const height = Math.min(bounds.maxWindow, Math.max(Math.min(240, bounds.maxWindow), measured));
+  const key: FitCacheKey = { height, ratio };
+  const attempt = beginFitAttempt(fitRetry, key, retrying);
+  fitRetry = attempt.state;
+  if (attempt.skip) return;
+  if (!fitRetry.pending && retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+  if (!force && fitCacheMatches(lastFit, key)) return;
+  lastFit = key;
+  const seq = ++fitSeq;
+  invoke("fit_window", { height, ratio }).then((nextRoom) => {
+    if (!fitResponseIsCurrent(seq, fitSeq)) return;
+    fitRetry = succeedFitAttempt();
+    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    if (typeof nextRoom === "number" && Number.isFinite(nextRoom) && nextRoom > 0) {
+      room = nextRoom;
+      const nextBounds = computeDownloadWindowBounds(screenHeight, room, barHeight);
+      // Shrink once when the backend reports less room than this fit assumed;
+      // an unchanged cap never reschedules, so content overflow cannot loop.
+      if (nextBounds.maxWindow < height && nextBounds.maxWindow !== bounds.maxWindow) setTimeout(() => fit(true), 0);
+    }
+  }).catch(() => {
+    if (!fitResponseIsCurrent(seq, fitSeq)) return;
+    lastFit = null;
+    const plan = failFitAttempt(fitRetry, key, MAX_FIT_RETRIES);
+    fitRetry = plan.state;
+    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    if (plan.schedule) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        fitRetry = { ...fitRetry, pending: false };
+        fit(true, true);
+      }, 400);
+    }
+  });
 };
 const resizeObserver = new ResizeObserver(() => fit());
 resizeObserver.observe($("root"));

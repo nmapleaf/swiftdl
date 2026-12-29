@@ -401,19 +401,44 @@ pub fn open_new_download(m: Mgr, url: String) {
 }
 
 #[tauri::command]
-pub async fn check_update(m: Mgr<'_>) -> Result<Option<crate::update::Update>, String> {
+pub async fn check_update(m: Mgr<'_>) -> Result<crate::update::UpdateSnapshot, String> {
+    let seq = m.begin_update_check();
     let update = crate::update::check(m.client()).await.map_err(|e| {
         crate::log::line(&format!("update check failed: {e:#}"));
         format!("{e:#}")
     })?;
-    match &update {
+    let snapshot = m.commit_update_check(seq, update, false);
+    match &snapshot.update {
         Some(u) => crate::log::line(&format!(
             "update: found version {} (can_install: {})",
             u.version, u.can_install
         )),
         None => crate::log::line("update: no newer release"),
     }
-    Ok(update)
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn get_update(m: Mgr) -> crate::update::UpdateSnapshot {
+    m.latest_update()
+}
+
+#[tauri::command]
+pub fn set_skipped_update_version(
+    m: Mgr,
+    version: String,
+    only_if_empty: Option<bool>,
+) -> Result<(), String> {
+    m.set_skipped_update_version(version, only_if_empty)
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn fit_window(window: tauri::WebviewWindow, height: f64, ratio: f64) -> Result<f64, String> {
+    if !height.is_finite() {
+        return Err("invalid window height".into());
+    }
+    crate::windows::fit(&window, height, ratio).map_err(|e| e.to_string())
 }
 
 /// Installs the update the UI showed, re-checked here so the webview never
@@ -428,6 +453,7 @@ pub async fn install_update(m: Mgr<'_>, version: String, attempt: u64) -> Result
     if !crate::update::begin_install() {
         return Err("an update is already being installed".into());
     }
+    let seq = m.begin_update_check();
     let update = crate::update::check(m.client()).await.map_err(|e| {
         crate::update::end_install();
         crate::log::line(&format!("update install failed: {e:#}"));
@@ -435,11 +461,13 @@ pub async fn install_update(m: Mgr<'_>, version: String, attempt: u64) -> Result
     })?;
     let Some(update) = update else {
         crate::update::end_install();
+        m.commit_update_check(seq, None, true);
         crate::log::line("update install refused: already up to date");
         return Err("already up to date".into());
     };
     if update.version != version {
         crate::update::end_install();
+        m.commit_update_check(seq, Some(update.clone()), true);
         crate::log::line(&format!(
             "update install refused: the release moved to {} while the banner showed {version}",
             update.version

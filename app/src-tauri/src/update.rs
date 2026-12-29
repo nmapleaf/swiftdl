@@ -38,6 +38,8 @@ pub struct Update {
     pub version: String,
     /// The release page, with the full notes.
     pub page: String,
+    /// The release notes (the GitHub release body).
+    pub notes: String,
     /// The installer's size in bytes, for a progress bar.
     pub size: u64,
     /// True only when this platform can install in place and the asset
@@ -63,6 +65,27 @@ impl Update {
             self.asset_digest.clone(),
             self.size,
         )
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSnapshot {
+    pub seq: u64,
+    pub update: Option<Update>,
+}
+
+#[cfg(test)]
+pub(crate) fn test_update(version: &str) -> Update {
+    Update {
+        version: version.to_string(),
+        page: String::new(),
+        notes: String::new(),
+        size: 0,
+        can_install: false,
+        asset_url: None,
+        asset_name: None,
+        asset_digest: None,
     }
 }
 
@@ -200,7 +223,7 @@ fn parse_asset(a: &Value) -> Option<Asset> {
 /// Maps a picked asset to what the app will act on. Pure, so the tests can
 /// drive it without a network. A missing or malformed digest keeps the
 /// release visible but refuses the in-place install.
-fn to_update(tag: &str, page: &str, picked: Option<Asset>) -> Update {
+fn to_update(tag: &str, page: &str, picked: Option<Asset>, notes: &str) -> Update {
     let digest = picked
         .as_ref()
         .and_then(|a| a.digest.as_deref())
@@ -208,6 +231,7 @@ fn to_update(tag: &str, page: &str, picked: Option<Asset>) -> Update {
     Update {
         version: tag.trim_start_matches('v').to_string(),
         page: page.to_string(),
+        notes: notes.to_string(),
         size: picked.as_ref().map_or(0, |a| a.size),
         can_install: digest.is_some() && cfg!(windows),
         asset_url: picked.as_ref().map(|a| a.url.clone()),
@@ -236,6 +260,7 @@ fn from_release(rel: &Value) -> Option<Update> {
         tag,
         rel["html_url"].as_str().unwrap_or(RELEASE),
         pick_asset(&assets),
+        rel["body"].as_str().unwrap_or(""),
     ))
 }
 
@@ -713,6 +738,7 @@ mod tests {
             "v0.6.3",
             "https://github.com/nmapleaf/swiftdl/releases/tag/v0.6.3",
             Some(asset),
+            "",
         );
         assert_eq!(up.version, "0.6.3");
         assert_eq!(up.size, 31_000_000);
@@ -735,6 +761,7 @@ mod tests {
         let rel = serde_json::json!({
             "tag_name": "v99.0.0",
             "html_url": "https://github.com/nmapleaf/swiftdl/releases/tag/v99.0.0",
+            "body": "## Changes\n- Fixed things",
             "assets": [{ "name": "SwiftDL_99.0.0_x64-setup.exe", "browser_download_url": "https://github.com/nmapleaf/swiftdl/releases/download/v99.0.0/SwiftDL_99.0.0_x64-setup.exe", "digest": format!("sha256:{}", "ab".repeat(32)), "size": 31_000_000u64 }]
         });
         let up = from_release(&rel).expect("a newer release maps to an update");
@@ -743,7 +770,19 @@ mod tests {
             up.page,
             "https://github.com/nmapleaf/swiftdl/releases/tag/v99.0.0"
         );
+        assert_eq!(up.notes, "## Changes\n- Fixed things");
         assert_eq!(up.can_install, cfg!(windows));
+        // Notes are optional: missing, null and empty all map to "".
+        for body in [serde_json::Value::Null, serde_json::json!("")] {
+            let rel = serde_json::json!({
+                "tag_name": "v99.0.0",
+                "body": body,
+            });
+            let up = from_release(&rel).expect("release still maps to an update");
+            assert_eq!(up.notes, "");
+        }
+        let rel = serde_json::json!({ "tag_name": "v99.0.0" });
+        assert_eq!(from_release(&rel).unwrap().notes, "");
         // An old version, a draft or a prerelease is not an update at all.
         assert!(from_release(&serde_json::json!({ "tag_name": "v0.0.1" })).is_none());
         assert!(
@@ -753,6 +792,24 @@ mod tests {
             from_release(&serde_json::json!({ "tag_name": "v9.0.0", "prerelease": true }))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn update_snapshot_serializes_with_its_sequence() {
+        let snapshot = super::UpdateSnapshot {
+            seq: 7,
+            update: Some(crate::update::test_update("1.2.3")),
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["seq"], 7);
+        assert_eq!(value["update"]["version"], "1.2.3");
+        let empty = super::UpdateSnapshot {
+            seq: 0,
+            update: None,
+        };
+        let value = serde_json::to_value(&empty).unwrap();
+        assert_eq!(value["seq"], 0);
+        assert!(value["update"].is_null());
     }
 
     #[test]
@@ -773,7 +830,7 @@ mod tests {
             Some("sha256:0123456789abcdef"), // far too short
         ];
         for digest in bad {
-            let up = super::to_update("v9.0.0", "https://x/", Some(asset(digest)));
+            let up = super::to_update("v9.0.0", "https://x/", Some(asset(digest)), "");
             assert_eq!(up.asset_digest, None, "an unverifiable digest is dropped");
             assert!(
                 !up.can_install,

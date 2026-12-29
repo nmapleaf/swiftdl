@@ -371,6 +371,28 @@ test("update progress and yt-dlp recovery notes have matching bilingual messages
   assert.equal(localizedUpdateError("zh-CN", "network failed"), "network failed");
 });
 
+test("update settings and status messages have matching bilingual text", () => {
+  const keys = [
+    "settings.updates", "settings.autoCheckUpdates", "settings.autoCheckUpdatesHint",
+    "settings.updateInterval", "settings.updateIntervalHint",
+    "settings.updateInterval.1", "settings.updateInterval.6",
+    "settings.updateInterval.12", "settings.updateInterval.24",
+    "settings.updateStatus", "update.check", "update.checking", "update.upToDate",
+    "update.skippedStatus", "update.checkFailed",
+  ] satisfies readonly MessageKey[];
+  for (const key of keys) {
+    assert.ok(messages.en[key]);
+    assert.ok(messages["zh-CN"][key]);
+    assert.notEqual(messages.en[key], messages["zh-CN"][key], key);
+  }
+  assert.equal(translate("en", "update.skippedStatus", { version: "99.0.0" }), "Version 99.0.0 is skipped. Check for updates to look again.");
+  assert.equal(translate("zh-CN", "update.skippedStatus", { version: "99.0.0" }), "已跳过版本 99.0.0，点击检查更新可重新查找。");
+  assert.equal(translate("en", "update.checkFailed", { error: "offline" }), "Couldn't check for updates: offline");
+  assert.equal(translate("zh-CN", "update.checkFailed", { error: "offline" }), "无法检查更新：offline");
+  assert.equal(translate("en", "settings.updateInterval.24"), "Every 24 hours");
+  assert.equal(translate("zh-CN", "settings.updateInterval.24"), "每 24 小时");
+});
+
 test("catalog placeholders are identical in English and Chinese", () => {
   const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
   for (const key of Object.keys(messages.en) as MessageKey[]) {

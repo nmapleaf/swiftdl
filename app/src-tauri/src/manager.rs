@@ -3,12 +3,13 @@
 //! never held across an `.await`.
 
 use crate::power::{Action, Countdown, PowerEvent, Step};
-use crate::settings::Settings;
+use crate::settings::{normalize_update_interval, Settings};
+use crate::update::{Update, UpdateSnapshot};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use swiftdl_engine::header::{HeaderMap, HeaderName, HeaderValue};
@@ -260,7 +261,10 @@ fn tick_countdown_locked(g: &mut Inner, id: u64) -> CountdownTick {
     }
 }
 
-fn apply_settings_locked(g: &mut Inner, settings: Settings) {
+fn apply_settings_locked(g: &mut Inner, mut settings: Settings) {
+    // Skipped versions are owned by set_skipped_update_version so a stale
+    // full-settings form submission cannot undo a skip or a clear.
+    settings.skipped_update_version = g.settings.skipped_update_version.clone();
     if g.settings.when_done != settings.when_done {
         g.when_done_gen = g.when_done_gen.wrapping_add(1);
     }
@@ -324,6 +328,76 @@ fn take_finished_power_locked(g: &mut Inner, completed: bool) -> FinishedPower {
     }
 }
 
+/// Drives the background update check: a short first check after startup,
+/// then the configured interval.
+struct UpdateSchedule {
+    next_due: Option<Instant>,
+    last_interval: u32,
+    last_disable_gen: u64,
+}
+
+impl UpdateSchedule {
+    fn new() -> Self {
+        Self {
+            next_due: None,
+            last_interval: 0,
+            last_disable_gen: 0,
+        }
+    }
+
+    /// Returns whether a check is due right now.
+    fn step(&mut self, now: Instant, enabled: bool, interval_hours: u32, disable_gen: u64) -> bool {
+        let hours = normalize_update_interval(interval_hours);
+        if disable_gen != self.last_disable_gen {
+            self.next_due = None;
+            self.last_disable_gen = disable_gen;
+        }
+        if !enabled {
+            self.next_due = None;
+            self.last_interval = hours;
+            return false;
+        }
+        match self.next_due {
+            None => {
+                self.next_due = Some(now + Duration::from_secs(5));
+                self.last_interval = hours;
+                false
+            }
+            Some(due) => {
+                if hours != self.last_interval {
+                    self.next_due =
+                        Some(now + Duration::from_secs(u64::from(hours) * 3600));
+                    self.last_interval = hours;
+                    return false;
+                }
+                now >= due
+            }
+        }
+    }
+
+    fn mark_finished(&mut self, now: Instant, interval_hours: u32) {
+        let hours = normalize_update_interval(interval_hours);
+        self.last_interval = hours;
+        self.next_due = Some(now + Duration::from_secs(u64::from(hours) * 3600));
+    }
+
+    fn defer(&mut self, now: Instant, wait: Duration) {
+        self.next_due = Some(now + wait);
+    }
+
+    fn reset(&mut self) {
+        self.next_due = None;
+    }
+
+    fn finish(&mut self, now: Instant, interval_hours: u32, disable_changed: bool) {
+        if disable_changed {
+            self.reset();
+        } else {
+            self.mark_finished(now, interval_hours);
+        }
+    }
+}
+
 pub struct DownloadManager<R: Runtime = tauri::Wry> {
     app: AppHandle<R>,
     client: Client,
@@ -337,6 +411,14 @@ pub struct DownloadManager<R: Runtime = tauri::Wry> {
     /// Serializes snapshotting and emitting `"settings"` events.
     /// Lock order: `settings_emit_lock` then `inner`.
     settings_emit_lock: Mutex<()>,
+    /// Serializes every write of `settings.json`. Always acquired outside `inner`.
+    settings_io: Mutex<()>,
+    /// Latest background/manual update check result. Innermost lock.
+    latest_update: Mutex<UpdateSnapshot>,
+    update_checking: AtomicBool,
+    update_check_seq: AtomicU64,
+    update_disable_gen: AtomicU64,
+    update_config_gen: AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -350,13 +432,10 @@ impl<R: Runtime> DownloadManager<R> {
         std::fs::create_dir_all(&data_dir)?;
         let mut settings: Settings = load_json(&data_dir.join("settings.json")).unwrap_or_default();
         settings.tidy_categories();
-        if settings.forget_power_action() {
-            if let Err(e) = save_json(&data_dir.join("settings.json"), &settings) {
-                crate::log::line(&format!(
-                    "could not save settings after clearing a leftover power action: {e}"
-                ));
-            }
-        }
+        settings.update_interval_hours =
+            normalize_update_interval(settings.update_interval_hours);
+        settings.skipped_update_version = settings.skipped_update_version.trim().to_string();
+        let forgot_power_action = settings.forget_power_action();
         if settings.download_dir.as_os_str().is_empty() {
             settings.download_dir = default_download_dir;
         }
@@ -371,7 +450,7 @@ impl<R: Runtime> DownloadManager<R> {
             }
         }
         let next_id = items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
-        Ok(Arc::new(Self {
+        let mgr = Arc::new(Self {
             app,
             client: {
                 crate::media::set_proxy(&settings.proxy);
@@ -383,6 +462,15 @@ impl<R: Runtime> DownloadManager<R> {
             data_dir,
             power_ui_lock: Mutex::new(()),
             settings_emit_lock: Mutex::new(()),
+            settings_io: Mutex::new(()),
+            latest_update: Mutex::new(UpdateSnapshot {
+                seq: 0,
+                update: None,
+            }),
+            update_checking: AtomicBool::new(false),
+            update_check_seq: AtomicU64::new(0),
+            update_disable_gen: AtomicU64::new(0),
+            update_config_gen: AtomicU64::new(0),
             inner: Mutex::new(Inner {
                 items,
                 settings,
@@ -398,7 +486,17 @@ impl<R: Runtime> DownloadManager<R> {
                 next_countdown_id: 0,
                 when_done_gen: 0,
             }),
-        }))
+        });
+        if forgot_power_action {
+            let _io = mgr.settings_io.lock().unwrap();
+            let settings = mgr.settings();
+            if let Err(e) = save_json(&mgr.data_dir.join("settings.json"), &settings) {
+                crate::log::line(&format!(
+                    "could not save settings after clearing a leftover power action: {e}"
+                ));
+            }
+        }
+        Ok(mgr)
     }
 
     #[cfg(test)]
@@ -422,6 +520,104 @@ impl<R: Runtime> DownloadManager<R> {
 
     pub fn settings(&self) -> Settings {
         self.inner.lock().unwrap().settings.clone()
+    }
+
+    /// Samples the update checker's configuration and disable generation
+    /// atomically under the same `inner` lock.
+    fn update_checker_state(&self) -> (bool, u32, u64) {
+        let g = self.inner.lock().unwrap();
+        (
+            g.settings.auto_check_updates,
+            normalize_update_interval(g.settings.update_interval_hours),
+            self.update_disable_gen.load(Ordering::SeqCst),
+        )
+    }
+
+    pub fn latest_update(&self) -> UpdateSnapshot {
+        self.latest_update.lock().unwrap().clone()
+    }
+
+    pub fn begin_update_check(&self) -> u64 {
+        self.update_check_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Stores a check's result only when no newer check has started since it.
+    pub fn commit_update_check(
+        &self,
+        seq: u64,
+        update: Option<Update>,
+        emit: bool,
+    ) -> UpdateSnapshot {
+        let (committed, snapshot) = {
+            let mut current = self.latest_update.lock().unwrap();
+            let committed = seq > current.seq;
+            if committed {
+                *current = UpdateSnapshot { seq, update };
+            }
+            (committed, current.clone())
+        };
+        if committed && emit {
+            let _ = self.app.emit("update", &snapshot);
+        }
+        snapshot
+    }
+
+    /// Commits a background check only while auto-checking is still enabled
+    /// and was never turned off since this check began. Returns None when the
+    /// result must be discarded because of that toggle.
+    pub fn commit_background_update_check(
+        &self,
+        seq: u64,
+        start_disable_gen: u64,
+        update: Option<Update>,
+    ) -> Option<UpdateSnapshot> {
+        // Lock order: inner -> latest_update (latest_update is always innermost).
+        let g = self.inner.lock().unwrap();
+        if !g.settings.auto_check_updates
+            || self.update_disable_gen.load(Ordering::SeqCst) != start_disable_gen
+        {
+            return None;
+        }
+        let (committed, snapshot) = {
+            let mut current = self.latest_update.lock().unwrap();
+            let committed = seq > current.seq;
+            if committed {
+                *current = UpdateSnapshot { seq, update };
+            }
+            (committed, current.clone())
+        };
+        drop(g);
+        if committed {
+            let _ = self.app.emit("update", &snapshot);
+        }
+        Some(snapshot)
+    }
+
+    pub fn set_skipped_update_version(
+        &self,
+        version: String,
+        only_if_empty: Option<bool>,
+    ) -> Result<()> {
+        let trimmed = version.trim().to_string();
+        let only_if_empty = only_if_empty.unwrap_or(false);
+        let _io = self.settings_io.lock().unwrap();
+        let candidate = {
+            let g = self.inner.lock().unwrap();
+            if only_if_empty && !g.settings.skipped_update_version.is_empty() {
+                return Ok(());
+            }
+            let mut candidate = g.settings.clone();
+            candidate.skipped_update_version = trimmed.clone();
+            candidate
+        };
+        save_json(&self.data_dir.join("settings.json"), &candidate)?;
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.settings.skipped_update_version = trimmed;
+        }
+        drop(_io);
+        self.emit_latest_settings();
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Vec<Item> {
@@ -613,6 +809,8 @@ impl<R: Runtime> DownloadManager<R> {
 
     pub fn set_settings(self: &Arc<Self>, mut settings: Settings) {
         settings.tidy_categories();
+        settings.update_interval_hours =
+            normalize_update_interval(settings.update_interval_hours);
         crate::media::set_proxy(&settings.proxy);
         crate::media::set_bind(&settings.bind_address);
         self.apply_limit(settings.speed_limit_kib);
@@ -620,7 +818,20 @@ impl<R: Runtime> DownloadManager<R> {
             crate::log::line(&format!("could not update browser extension offer: {e:#}"));
         }
         // Only a submitted setting reaches this path: Cancel leaves native text alone.
-        apply_settings_locked(&mut self.inner.lock().unwrap(), settings.clone());
+        {
+            let mut g = self.inner.lock().unwrap();
+            let old_auto = g.settings.auto_check_updates;
+            let old_interval = g.settings.update_interval_hours;
+            apply_settings_locked(&mut g, settings.clone());
+            let new_auto = g.settings.auto_check_updates;
+            let new_interval = g.settings.update_interval_hours;
+            if !new_auto {
+                self.update_disable_gen.fetch_add(1, Ordering::SeqCst);
+            }
+            if old_auto != new_auto || old_interval != new_interval {
+                self.update_config_gen.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         if let Some(tray) = tauri::Manager::try_state::<crate::TrayLabels>(&self.app) {
             tray.update(&settings.language);
         }
@@ -1940,6 +2151,7 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     pub fn save(&self) {
+        let _io = self.settings_io.lock().unwrap();
         let (items, settings) = {
             let g = self.inner.lock().unwrap();
             (g.items.clone(), g.settings.clone())
@@ -1959,6 +2171,61 @@ impl<R: Runtime> DownloadManager<R> {
             }
         });
         self.schedule();
+    }
+
+    pub fn start_update_checker(self: &Arc<Self>) {
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut schedule = UpdateSchedule::new();
+            loop {
+                tick.tick().await;
+                let now = Instant::now();
+                let (enabled, hours, disable_gen) = this.update_checker_state();
+                if !schedule.step(now, enabled, hours, disable_gen) {
+                    continue;
+                }
+                if this
+                    .update_checking
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    schedule.defer(now, Duration::from_secs(5));
+                    continue;
+                }
+                let start_disable_gen = disable_gen;
+                let start_config_gen = this.update_config_gen.load(Ordering::SeqCst);
+                let seq = this.begin_update_check();
+                let result = crate::update::check(this.client()).await;
+                this.update_checking.store(false, Ordering::SeqCst);
+                let disable_changed =
+                    this.update_disable_gen.load(Ordering::SeqCst) != start_disable_gen;
+                if disable_changed {
+                    schedule.finish(Instant::now(), hours, true);
+                    continue;
+                }
+                let hours_now =
+                    if this.update_config_gen.load(Ordering::SeqCst) != start_config_gen {
+                        this.inner.lock().unwrap().settings.update_interval_hours
+                    } else {
+                        hours
+                    };
+                schedule.finish(Instant::now(), hours_now, false);
+                let Ok(update) = result else {
+                    continue;
+                };
+                match this.commit_background_update_check(seq, start_disable_gen, update) {
+                    Some(snapshot) => match &snapshot.update {
+                        Some(u) => crate::log::line(&format!(
+                            "update: found version {} (can_install: {})",
+                            u.version, u.can_install
+                        )),
+                        None => crate::log::line("update: no newer release"),
+                    },
+                    None => schedule.reset(),
+                }
+            }
+        });
     }
 }
 
@@ -2920,5 +3187,283 @@ mod power_tests {
         assert!(!mgr.cancel_power(Some(id)), "too late once Go committed");
         assert!(!mgr.cancel_power(None));
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn schedule_waits_five_seconds_after_start() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        assert!(!schedule.step(base + Duration::from_secs(4), true, 12, 0));
+        assert!(schedule.step(base + Duration::from_secs(5), true, 12, 0));
+    }
+
+    #[test]
+    fn schedule_disabling_clears_and_re_enabling_waits_five_seconds() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        assert!(!schedule.step(base + Duration::from_secs(5), false, 12, 0));
+        assert_eq!(schedule.next_due, None);
+        assert!(!schedule.step(base + Duration::from_secs(5), true, 12, 0));
+        assert!(!schedule.step(base + Duration::from_secs(9), true, 12, 0));
+        assert!(schedule.step(base + Duration::from_secs(10), true, 12, 0));
+    }
+
+    #[test]
+    fn schedule_interval_change_restarts_timer_without_immediate_check() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        let changed = base + Duration::from_secs(2);
+        assert!(!schedule.step(changed, true, 24, 0));
+        assert!(!schedule.step(
+            changed + Duration::from_secs(24 * 3600 - 1),
+            true,
+            24,
+            0
+        ));
+        assert!(schedule.step(changed + Duration::from_secs(24 * 3600), true, 24, 0));
+    }
+
+    #[test]
+    fn schedule_unrelated_saves_do_not_move_due_time() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        let due = schedule.next_due.expect("first check scheduled");
+        // Repeated steps with the same enabled flag and interval keep the deadline.
+        assert!(!schedule.step(base + Duration::from_secs(2), true, 12, 0));
+        assert_eq!(schedule.next_due, Some(due));
+        assert!(schedule.step(due, true, 12, 0));
+
+        // After a finished check the next check is one interval away, and
+        // further steps before it do not push it back.
+        schedule.mark_finished(due, 12);
+        let next = due + Duration::from_secs(12 * 3600);
+        assert_eq!(schedule.next_due, Some(next));
+        assert!(!schedule.step(due + Duration::from_secs(60), true, 12, 0));
+        assert_eq!(schedule.next_due, Some(next));
+        assert!(schedule.step(next, true, 12, 0));
+    }
+
+    #[test]
+    fn schedule_defer_moves_due_time() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        assert!(schedule.step(base + Duration::from_secs(5), true, 12, 0));
+        schedule.defer(base + Duration::from_secs(5), Duration::from_secs(5));
+        assert!(!schedule.step(base + Duration::from_secs(9), true, 12, 0));
+        assert!(schedule.step(base + Duration::from_secs(10), true, 12, 0));
+    }
+
+    #[test]
+    fn schedule_rechecks_soon_when_disable_gen_advances_between_polls() {
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        schedule.mark_finished(base, 12);
+        // A full disable -> re-enable happened between two 1-second polls, so
+        // the next poll sees only the advanced generation.
+        let poll = base + Duration::from_secs(1);
+        assert!(!schedule.step(poll, true, 12, 1));
+        assert_eq!(schedule.last_disable_gen, 1);
+        assert_eq!(schedule.next_due, Some(poll + Duration::from_secs(5)));
+        assert!(!schedule.step(poll + Duration::from_secs(4), true, 12, 1));
+        assert!(schedule.step(poll + Duration::from_secs(5), true, 12, 1));
+    }
+
+    #[test]
+    fn a_stale_update_check_never_overwrites_a_newer_result() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let old = mgr.begin_update_check();
+        let fresh = mgr.begin_update_check();
+        let snapshot = mgr.commit_update_check(
+            fresh,
+            Some(crate::update::test_update("2.0.0")),
+            false,
+        );
+        assert_eq!(snapshot.seq, fresh);
+        assert_eq!(snapshot.update.unwrap().version, "2.0.0");
+        assert_eq!(mgr.latest_update().seq, fresh);
+
+        let snapshot = mgr.commit_update_check(
+            old,
+            Some(crate::update::test_update("1.0.0")),
+            false,
+        );
+        assert_eq!(snapshot.seq, fresh, "a stale check returns the canonical snapshot");
+        assert_eq!(snapshot.update.unwrap().version, "2.0.0");
+        let snapshot = mgr.commit_update_check(old, None, false);
+        assert_eq!(snapshot.seq, fresh);
+        assert_eq!(snapshot.update.unwrap().version, "2.0.0");
+
+        let latest = mgr.begin_update_check();
+        let snapshot = mgr.commit_update_check(latest, None, false);
+        assert_eq!(snapshot.seq, latest);
+        assert!(snapshot.update.is_none());
+        assert!(mgr.latest_update().update.is_none());
+    }
+
+    #[test]
+    fn skipped_update_version_is_trimmed_and_persisted() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.set_skipped_update_version("  0.6.9 \n".into(), None)
+            .unwrap();
+        assert_eq!(mgr.settings().skipped_update_version, "0.6.9");
+        let saved: Settings =
+            load_json(&mgr.data_dir.join("settings.json")).expect("settings persisted");
+        assert_eq!(saved.skipped_update_version, "0.6.9");
+    }
+
+    #[test]
+    fn concurrent_save_and_skip_keep_the_latest_skipped_version() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.set_skipped_update_version(String::new(), None).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let saver = {
+            let mgr = mgr.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..200 {
+                    mgr.save();
+                }
+            })
+        };
+        let skipper = {
+            let mgr = mgr.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..200 {
+                    mgr.set_skipped_update_version(format!("0.7.{i}"), None)
+                        .unwrap();
+                }
+            })
+        };
+        saver.join().unwrap();
+        skipper.join().unwrap();
+        assert_eq!(mgr.settings().skipped_update_version, "0.7.199");
+        let saved: Settings =
+            load_json(&mgr.data_dir.join("settings.json")).expect("settings persisted");
+        assert_eq!(saved.skipped_update_version, "0.7.199");
+    }
+
+    #[test]
+    fn failed_settings_write_leaves_skipped_version_unchanged() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.set_skipped_update_version("1.0.0".into(), None)
+            .unwrap();
+        let tmp_path = mgr.data_dir.join("settings.json").with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_dir_all(&tmp_path);
+        std::fs::create_dir_all(&tmp_path).unwrap();
+        assert!(mgr.set_skipped_update_version("2.0.0".into(), None).is_err());
+        assert_eq!(mgr.settings().skipped_update_version, "1.0.0");
+        let saved: Settings =
+            load_json(&mgr.data_dir.join("settings.json")).expect("settings persisted");
+        assert_eq!(saved.skipped_update_version, "1.0.0");
+        let _ = std::fs::remove_dir_all(&tmp_path);
+    }
+
+    #[test]
+    fn only_if_empty_never_overwrites_an_existing_skip() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.set_skipped_update_version(String::new(), None).unwrap();
+        mgr.set_skipped_update_version("1.0.0".into(), Some(true))
+            .unwrap();
+        assert_eq!(mgr.settings().skipped_update_version, "1.0.0");
+        mgr.set_skipped_update_version("2.0.0".into(), Some(true))
+            .unwrap();
+        assert_eq!(mgr.settings().skipped_update_version, "1.0.0");
+        let saved: Settings =
+            load_json(&mgr.data_dir.join("settings.json")).expect("settings persisted");
+        assert_eq!(saved.skipped_update_version, "1.0.0");
+        mgr.set_skipped_update_version("2.0.0".into(), Some(false))
+            .unwrap();
+        assert_eq!(mgr.settings().skipped_update_version, "2.0.0");
+    }
+
+    #[test]
+    fn stale_set_settings_keeps_the_backend_skipped_version() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.set_skipped_update_version("1.2.3".into(), None)
+            .unwrap();
+        let mut stale = mgr.settings();
+        stale.skipped_update_version = "0.0.1".into();
+        stale.language = "zh-CN".into();
+        mgr.set_settings(stale);
+        assert_eq!(mgr.settings().skipped_update_version, "1.2.3");
+        assert_eq!(mgr.settings().language, "zh-CN");
+        let saved: Settings =
+            load_json(&mgr.data_dir.join("settings.json")).expect("settings persisted");
+        assert_eq!(saved.skipped_update_version, "1.2.3");
+    }
+
+    #[test]
+    fn disabling_and_re_enabling_during_a_check_discards_it_and_rechecks_soon() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let base = Instant::now();
+        let mut schedule = UpdateSchedule::new();
+        assert!(!schedule.step(base, true, 12, 0));
+        let due = base + Duration::from_secs(5);
+        assert!(schedule.step(due, true, 12, 0));
+
+        let seq = mgr.begin_update_check();
+        let start_disable_gen = mgr.update_disable_gen.load(Ordering::SeqCst);
+        let mut off = mgr.settings();
+        off.auto_check_updates = false;
+        mgr.set_settings(off);
+        assert_ne!(
+            mgr.update_disable_gen.load(Ordering::SeqCst),
+            start_disable_gen
+        );
+        let mut on = mgr.settings();
+        on.auto_check_updates = true;
+        mgr.set_settings(on);
+
+        let disable_changed =
+            mgr.update_disable_gen.load(Ordering::SeqCst) != start_disable_gen;
+        assert!(disable_changed);
+        schedule.finish(due + Duration::from_secs(1), 12, true);
+        assert!(
+            mgr.commit_background_update_check(
+                seq,
+                start_disable_gen,
+                Some(crate::update::test_update("9.9.9"))
+            )
+            .is_none(),
+            "the result of a check that spanned a disable must be discarded"
+        );
+        assert!(mgr.latest_update().update.is_none());
+        assert_eq!(mgr.latest_update().seq, 0);
+
+        let back = due + Duration::from_secs(2);
+        assert!(!schedule.step(back, true, 12, 0));
+        assert_eq!(schedule.next_due, Some(back + Duration::from_secs(5)));
+        assert!(schedule.step(back + Duration::from_secs(5), true, 12, 0));
+    }
+
+    #[test]
+    fn background_check_commits_while_auto_check_stays_enabled() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let seq = mgr.begin_update_check();
+        let disable_gen = mgr.update_disable_gen.load(Ordering::SeqCst);
+        let snapshot = mgr
+            .commit_background_update_check(
+                seq,
+                disable_gen,
+                Some(crate::update::test_update("3.0.0")),
+            )
+            .expect("enabled background check commits");
+        assert_eq!(snapshot.seq, seq);
+        assert_eq!(snapshot.update.unwrap().version, "3.0.0");
     }
 }

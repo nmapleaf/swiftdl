@@ -124,6 +124,12 @@ pub struct Settings {
     pub debrid_provider: String,
     /// The service's API token. Empty = not used.
     pub debrid_token: String,
+    /// Check GitHub for a newer release in the background.
+    pub auto_check_updates: bool,
+    /// Hours between background update checks: 1, 6, 12 or 24.
+    pub update_interval_hours: u32,
+    /// A version the user chose to skip in the update banner.
+    pub skipped_update_version: String,
 }
 
 impl Default for Settings {
@@ -162,7 +168,18 @@ impl Default for Settings {
             api_lan: false,
             debrid_provider: "realdebrid".into(),
             debrid_token: String::new(),
+            auto_check_updates: true,
+            update_interval_hours: 12,
+            skipped_update_version: String::new(),
         }
+    }
+}
+
+/// Only the offered update intervals are valid; anything else falls back to 12 hours.
+pub fn normalize_update_interval(hours: u32) -> u32 {
+    match hours {
+        1 | 6 | 12 | 24 => hours,
+        _ => 12,
     }
 }
 
@@ -368,6 +385,39 @@ mod tests {
             };
             assert!(!s.forget_power_action(), "kept {value} as is");
             assert_eq!(s.when_done, value, "kept {value}");
+        }
+    }
+
+    #[test]
+    fn update_settings_default_and_round_trip() {
+        let legacy: Settings = serde_json::from_str("{}").expect("legacy settings still load");
+        assert!(legacy.auto_check_updates);
+        assert_eq!(legacy.update_interval_hours, 12);
+        assert_eq!(legacy.skipped_update_version, "");
+
+        let settings = Settings {
+            auto_check_updates: false,
+            update_interval_hours: 6,
+            skipped_update_version: "0.6.9".into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&settings).expect("settings serialize");
+        assert!(json.contains(r#""autoCheckUpdates":false"#));
+        assert!(json.contains(r#""updateIntervalHours":6"#));
+        assert!(json.contains(r#""skippedUpdateVersion":"0.6.9""#));
+        let restored: Settings = serde_json::from_str(&json).expect("saved settings load");
+        assert!(!restored.auto_check_updates);
+        assert_eq!(restored.update_interval_hours, 6);
+        assert_eq!(restored.skipped_update_version, "0.6.9");
+    }
+
+    #[test]
+    fn update_interval_accepts_only_offered_values() {
+        for hours in [1, 6, 12, 24] {
+            assert_eq!(normalize_update_interval(hours), hours);
+        }
+        for hours in [0, 2, 5, 7, 13, 23, 48, u32::MAX] {
+            assert_eq!(normalize_update_interval(hours), 12, "hours: {hours}");
         }
     }
 }

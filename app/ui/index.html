@@ -201,6 +201,13 @@
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.progressWindow">Show a window for each download</b><span data-i18n="settings.progressWindowHint">Progress, connections and a download complete summary</span></div><span class="switch"><input type="checkbox" id="set-progress-win"><i></i></span></label>
             <label class="set-row"><div class="sr-text"><b data-i18n="settings.tray">Keep running in the tray</b><span data-i18n="settings.trayHint">Closing the window keeps downloads and browser integration going</span></div><span class="switch"><input type="checkbox" id="set-tray"><i></i></span></label>
           </div>
+          <h2 data-i18n="settings.updates">Updates</h2>
+          <div class="set-group">
+            <label class="set-row"><div class="sr-text"><b data-i18n="settings.autoCheckUpdates">Check for updates automatically</b><span data-i18n="settings.autoCheckUpdatesHint">Look for a newer release when SwiftDL starts and every so often</span></div><span class="switch"><input type="checkbox" id="set-auto-check-updates"><i></i></span></label>
+            <div class="set-row col"><div class="sr-text"><b data-i18n="settings.updateInterval">Check interval</b><span data-i18n="settings.updateIntervalHint">How often to look for a newer release</span></div>
+              <div class="seg" id="set-update-interval"><button type="button" data-v="1" data-i18n="settings.updateInterval.1">Every hour</button><button type="button" data-v="6" data-i18n="settings.updateInterval.6">Every 6 hours</button><button type="button" data-v="12" data-i18n="settings.updateInterval.12">Every 12 hours</button><button type="button" data-v="24" data-i18n="settings.updateInterval.24">Every 24 hours</button></div></div>
+            <div class="set-row"><div class="sr-text"><b data-i18n="settings.updateStatus">Update status</b><span class="set-update-line"><span id="set-update-status" class="set-update-status" role="status" aria-live="polite"></span><span id="set-update-percent" class="set-update-percent"></span></span></div><button type="button" class="btn sm" id="set-check-update" data-i18n="update.check">Check for updates</button></div>
+          </div>
         </section>
         <section data-panel="speed" hidden>
           <h2 data-i18n="settings.speed">Speed</h2>

@@ -3,12 +3,13 @@
 
 import "./styles.css";
 import { invoke, listen, currentWindow, $ } from "./api";
-import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, PhoneLink, AiSetup, PowerEvent } from "./api";
+import type { Item, Settings, IntegrationStatus, BrowserStatus, Incoming, ProbeInfo, Header, Status, Commands, UpdateInfo, UpdateSnapshot, PhoneLink, AiSetup, PowerEvent } from "./api";
 import { icon, CATS, catOf, parts, bytes, speed, dur, esc, host, segBar, defaultCategories, isAbsolute } from "./util";
 import type { Category } from "./util";
 import { normalizeLanguage, translate, localizedUpdateError, draftLanguage, unchangedDraft, messages, pluralKey, type MessageKey } from "./i18n";
 import { beginPlaylistRequest, finishPlaylistRequest, cancelPlaylistRequest } from "./playlist-request";
 import { openUpdatePage } from "./update-open";
+import { normalizeUpdateInterval, deriveSettingsUpdate, updateSettingsDraft, installBusy, acceptUpdateSnapshot, stashUpdateSnapshot, drainPendingUpdate, phaseAfterPendingUpdate, type UpdatePhase, type UpdateCheck, type SettingsUpdateStatus, type SettingsUpdateAction, type UpdateInterval } from "./update-state";
 import { expandPastedLinks, firstUrl, urlDisplayName } from "./links";
 import { createPowerState, applyPowerEvent, requestPowerCancel, type PowerUpdate } from "./power-dialog";
 
@@ -43,6 +44,8 @@ function applyLanguage(language?: string | null) {
   if ($("dlg-ext").open) renderExtensionGuide(guideBrowser);
   if (state.version) $("version").textContent = t("about.version", { version: state.version });
   renderDynamicChrome();
+  renderUpdate();
+  syncSettingsUpdate();
   if (state.settings) render();
 }
 
@@ -53,7 +56,6 @@ function renderDynamicChrome() {
   renderWhenDoneBanner();
   // Do not show a completed operation's notification in a different language.
   $("toasts").querySelectorAll<HTMLElement>(".toast").forEach((el) => { if (el.dataset.language !== currentLanguage) el.remove(); });
-  if (update) renderUpdate();
   if (menuContext) {
     const { x, y, above, kind } = menuContext;
     const focused = document.activeElement instanceof HTMLElement && $("menu").contains(document.activeElement)
@@ -1290,6 +1292,17 @@ $("set-scale").addEventListener("click", (e) => { const b = target(e).closest<HT
 function renderDebridProvider() { $("set-debrid-provider").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setDebridProvider)); }
 $("set-debrid-provider").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setDebridProvider = b.dataset.v!; renderDebridProvider(); } });
 let setDir = "", setLimitKib = 0, setThemeChoice = "system", setLanguage = "en", setSeed = "stop", setWhenDone = "nothing", setStartAt = 0;
+let setUpdateInterval: UpdateInterval = 12, setAutoCheckUpdates = true;
+function renderUpdateInterval() {
+  $("set-update-interval").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", Number(b.dataset.v) === setUpdateInterval));
+}
+$("set-update-interval").addEventListener("click", (e) => {
+  const b = target(e).closest<HTMLElement>("[data-v]");
+  if (!b) return;
+  setUpdateInterval = normalizeUpdateInterval(Number(b.dataset.v));
+  renderUpdateInterval();
+});
+$("set-auto-check-updates").addEventListener("change", () => { setAutoCheckUpdates = $("set-auto-check-updates").checked; });
 function renderLanguage() { $("set-language").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setLanguage)); }
 $("set-language").addEventListener("click", (e) => {
   const b = target(e).closest<HTMLElement>("[data-v]");
@@ -1377,6 +1390,11 @@ function openSettings(tab = "general") {
   $("set-offer").checked = s.offerExtension;
   $("set-progress-win").checked = s.showProgressWindow;
   $("set-tray").checked = s.closeToTray;
+  setAutoCheckUpdates = s.autoCheckUpdates !== false;
+  $("set-auto-check-updates").checked = setAutoCheckUpdates;
+  setUpdateInterval = normalizeUpdateInterval(s.updateIntervalHours);
+  renderUpdateInterval();
+  syncSettingsUpdate();
   $("set-conns").value = String(s.connections);
   $("set-concurrent").value = String(s.maxConcurrent);
   setLimitKib = s.speedLimitKib;
@@ -1618,6 +1636,9 @@ $("form-settings").addEventListener("submit", async (e) => {
     seedUntil: setSeed,
     whenDone: setWhenDone,
     startAt: setStartAt,
+    autoCheckUpdates: $("set-auto-check-updates").checked,
+    updateIntervalHours: setUpdateInterval,
+    skippedUpdateVersion: settings().skippedUpdateVersion || "",
   });
   $("dlg-settings").close();
   toast(t("settings.saved"), "ok");
@@ -1681,25 +1702,60 @@ function ingest(items: Item[]) {
   if (state.totalHist.length > HISTORY) state.totalHist.shift();
   render();
 }
-// Updates: check a few seconds after start, then twice a day. A dismissed
-// version stays quiet; the next one shows again.
+// Updates: the backend checks from the tray; the banner and Settings share one
+// update state and one install flow.
 let update: UpdateInfo | null = null;
+let updateSeq = 0;
+let pendingUpdate: UpdateSnapshot | null = null;
 const SKIP_KEY = "swiftdl.skipUpdate";
 // The install's phase lives here, not in renderUpdate's arguments, so a
 // periodic re-check or a re-render can never wipe an in-progress banner.
-type Phase =
-  | { kind: "idle" }
-  | { kind: "downloading"; downloaded: number; total: number | null }
-  | { kind: "verifying" }
-  | { kind: "starting" }
-  | { kind: "error"; message: string };
-let phase: Phase = { kind: "idle" };
+let phase: UpdatePhase = { kind: "idle" };
+let updateCheck: UpdateCheck = { kind: "idle" };
 let updateAttempt = 0;
-const notSkipped = () => {
-  let skipped = "";
-  try { skipped = localStorage.getItem(SKIP_KEY) || ""; } catch {}
-  return update?.version !== skipped;
-};
+let checking = false;
+let checkOp = 0;
+let skipping = false;
+let skipOp = 0;
+const skippedVersion = () => state.settings?.skippedUpdateVersion || "";
+const notSkipped = () => update?.version !== skippedVersion();
+function adoptUpdateSnapshot(snapshot: UpdateSnapshot): { accepted: boolean; duplicate: boolean } {
+  const result = acceptUpdateSnapshot(updateSeq, update, snapshot);
+  if (!result.accepted) return { accepted: false, duplicate: false };
+  updateSeq = result.seq;
+  update = result.update;
+  return { accepted: true, duplicate: result.duplicate };
+}
+function drainPendingUpdateState() {
+  if (!pendingUpdate) return;
+  const result = drainPendingUpdate(updateSeq, update, pendingUpdate);
+  pendingUpdate = null;
+  if (!result.accepted) return;
+  updateSeq = result.seq;
+  update = result.update;
+  phase = phaseAfterPendingUpdate(phase, result);
+  if (update && updateCheck.kind !== "checking") updateCheck = { kind: "idle" };
+}
+async function persistSkippedVersion(version: string) {
+  await invoke("set_skipped_update_version", { version });
+  if (state.settings) state.settings.skippedUpdateVersion = version;
+  try { localStorage.removeItem(SKIP_KEY); } catch {}
+}
+async function migrateSkippedUpdate() {
+  let legacy = "";
+  try { legacy = localStorage.getItem(SKIP_KEY) || ""; } catch { return; }
+  if (!legacy) return;
+  try {
+    await invoke("set_skipped_update_version", { version: legacy, onlyIfEmpty: true });
+    try { localStorage.removeItem(SKIP_KEY); } catch {}
+    try {
+      const latest = await invoke("get_state");
+      state.settings = latest.settings;
+      renderUpdate();
+      syncSettingsUpdate();
+    } catch { /* A later settings event or the next start refreshes the skipped version. */ }
+  } catch { /* Keep the old key so the next start can retry. */ }
+}
 function renderUpdate() {
   const card = $("update");
   card.hidden = !update || !notSkipped();
@@ -1722,18 +1778,31 @@ function renderUpdate() {
     const message = localizedUpdateError(currentLanguage, phase.message);
     card.innerHTML = `<span class="ob-icon">${icon("download")}</span>
       <span class="ob-text"><b>${esc(t("update.failedTitle"))}</b><span class="up-status" aria-live="polite" title="${esc(message)}">${esc(message)}</span></span>
-      <span class="ob-actions"><button class="link-btn" data-notes>${t("update.notes")}</button><button class="link-btn" data-install>${t("update.retry")}</button><button class="sq-btn" data-skip title="${esc(t("update.skip"))}">${icon("x")}</button></span>
+      <span class="ob-actions"><button class="link-btn" data-notes${skipping ? " disabled" : ""}>${t("update.notes")}</button><button class="link-btn" data-install${skipping ? " disabled" : ""}>${t("update.retry")}</button><button class="sq-btn" data-skip${skipping ? " disabled" : ""} title="${esc(t("update.skip"))}">${icon("x")}</button></span>
       <span class="up-progress" hidden></span>`;
     return;
   }
   const install = t(update.canInstall ? "update.install" : "update.get");
   card.innerHTML = `<span class="ob-icon">${icon("download")}</span>
     <span class="ob-text"><b>${esc(t("update.available", { version: update.version }))}</b><span class="up-status">${esc(t("update.current", { version: state.version }))}</span></span>
-    <span class="ob-actions"><button class="link-btn" data-notes>${t("update.notes")}</button><button class="link-btn" data-install>${install}</button><button class="sq-btn" data-skip title="${esc(t("update.skip"))}">${icon("x")}</button></span>
+    <span class="ob-actions"><button class="link-btn" data-notes${skipping ? " disabled" : ""}>${t("update.notes")}</button><button class="link-btn" data-install${skipping ? " disabled" : ""}>${install}</button><button class="sq-btn" data-skip${skipping ? " disabled" : ""} title="${esc(t("update.skip"))}">${icon("x")}</button></span>
     <span class="up-progress" role="progressbar" aria-label="${esc(t("update.progress"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden></span>`;
 }
 function fmtMb(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+function setUpdatePercent(downloaded: number, total: number | null) {
+  const bannerPercent = $("update").querySelector(".up-percent");
+  const settingsPercent = $("set-update-percent");
+  if (total != null && total > 0) {
+    const percent = Math.round(Math.min(100, Math.max(0, (downloaded / total) * 100)));
+    const of = t("update.downloadedOf", { downloaded: fmtMb(downloaded), total: fmtMb(total) });
+    if (bannerPercent) bannerPercent.textContent = ` ${percent}%, ${of}`;
+    settingsPercent.textContent = `${percent}% · ${of}`;
+  } else {
+    if (bannerPercent) bannerPercent.textContent = ` ${fmtMb(downloaded)}`;
+    settingsPercent.textContent = fmtMb(downloaded);
+  }
 }
 /** The bar inside the update banner; only its value and the percent change here. */
 function renderProgress(p: { downloaded: number; total: number | null }) {
@@ -1741,78 +1810,247 @@ function renderProgress(p: { downloaded: number; total: number | null }) {
   phase.downloaded = p.downloaded;
   if (p.total != null) phase.total = p.total;
   const card = $("update"), bar = card.querySelector(".up-progress") as HTMLElement | null;
-  const percentEl = card.querySelector(".up-percent");
-  if (!bar) return;
   const total = phase.total;
+  setUpdatePercent(p.downloaded, total);
+  const statusEl = $("set-update-status");
+  if (statusEl.dataset.phase !== "downloading") {
+    statusEl.dataset.phase = "downloading";
+    const label = t("update.downloading");
+    if (statusEl.textContent !== label) statusEl.textContent = label;
+  }
+  if (!bar) return;
   bar.hidden = total == null || total === 0;
   if (total != null && total > 0) {
     const percent = Math.min(100, Math.max(0, (p.downloaded / total) * 100));
     bar.style.width = `${percent}%`;
     bar.setAttribute("aria-valuenow", String(Math.round(percent)));
-    const of = t("update.downloadedOf", { downloaded: fmtMb(p.downloaded), total: fmtMb(total) });
-    bar.setAttribute("aria-valuetext", of);
-    if (percentEl) percentEl.textContent = ` ${Math.round(percent)}%, ${of}`;
-  } else if (percentEl) {
-    percentEl.textContent = ` ${fmtMb(p.downloaded)}`;
+    bar.setAttribute("aria-valuetext", t("update.downloadedOf", { downloaded: fmtMb(p.downloaded), total: fmtMb(total) }));
   }
 }
-async function checkUpdate() {
-  // An install in flight owns the banner; the 12-hour re-check must not touch it.
-  if (phase.kind !== "idle" && phase.kind !== "error") return;
-  let fresh: UpdateInfo | null;
-  try { fresh = await invoke("check_update"); } catch { return; }
-  // The install may have started while this check was in flight; its result
-  // is stale then, and must not overwrite (or clear) the busy banner.
-  if (phase.kind !== "idle" && phase.kind !== "error") return;
-  // A newer release replaces the banner wholesale, so a lingering error for
-  // the old one must not stick to it.
-  if (phase.kind === "error" && fresh?.version !== update?.version) phase = { kind: "idle" };
-  update = fresh;
+const phaseLabel = (kind: "downloading" | "verifying" | "starting") =>
+  t(kind === "downloading" ? "update.downloading" : kind === "verifying" ? "update.verifying" : "update.starting");
+function updateStatusText(status: SettingsUpdateStatus): string {
+  switch (status.kind) {
+    case "current": return status.version ? t("update.current", { version: status.version }) : "";
+    case "checking": return t("update.checking");
+    case "upToDate": return t("update.upToDate");
+    case "skipped": return t("update.skippedStatus", { version: status.version });
+    case "available": return t("update.available", { version: status.version });
+    case "checkFailed": return t("update.checkFailed", { error: status.error });
+    case "phase": return phaseLabel(status.phase);
+    case "error": return t("update.failed", { error: localizedUpdateError(currentLanguage, status.error) });
+  }
+}
+function actionText(action: SettingsUpdateAction): string {
+  return action === "install" ? t("update.install")
+    : action === "get" ? t("update.get")
+    : action === "retry" ? t("update.retry")
+    : t("update.check");
+}
+function setSettingsUpdateStatus(text: string, phaseKey?: string) {
+  const el = $("set-update-status");
+  if (phaseKey !== undefined && el.dataset.phase === phaseKey && el.textContent === text) return;
+  if (phaseKey !== undefined) el.dataset.phase = phaseKey; else delete el.dataset.phase;
+  if (el.textContent !== text) el.textContent = text;
+}
+function syncSettingsUpdate() {
+  const view = deriveSettingsUpdate({
+    update,
+    skippedVersion: skippedVersion(),
+    phase,
+    check: updateCheck,
+    currentVersion: state.version,
+    skipping,
+  });
+  setSettingsUpdateStatus(updateStatusText(view.status), view.status.kind === "phase" ? view.status.phase : undefined);
+  if (!installBusy(phase)) $("set-update-percent").textContent = "";
+  else if (phase.kind === "downloading") setUpdatePercent(phase.downloaded, phase.total);
+  const btn = $("set-check-update");
+  const label = view.status.kind === "checking" ? t("update.checking") : actionText(view.action);
+  if (btn.textContent !== label) btn.textContent = label;
+  btn.disabled = view.disabled;
+}
+function showSettingsUpdate(): boolean {
+  return deriveSettingsUpdate({
+    update,
+    skippedVersion: skippedVersion(),
+    phase,
+    check: updateCheck,
+    currentVersion: state.version,
+    skipping,
+  }).showUpdate;
+}
+async function startInstallUpdate() {
+  if (!update || installBusy(phase) || skipping) return;
+  const current = update;
+  const attempt = ++updateAttempt;
+  const attemptedVersion = current.version;
+  // Without an in-place install the backend only opens the release page;
+  // open it here so the banner never claims to be downloading.
+  if (!current.canInstall) {
+    const page = current.page;
+    await openUpdatePage(
+      () => invoke("open_url", { url: page }),
+      () => attempt === updateAttempt && update?.version === attemptedVersion,
+      () => {
+        if (phase.kind === "error") phase = { kind: "idle" };
+        renderUpdate();
+        syncSettingsUpdate();
+      },
+      (message) => {
+        phase = { kind: "error", message };
+        renderUpdate();
+        syncSettingsUpdate();
+        void checkUpdate("recovery");
+      },
+    );
+    syncSettingsUpdate();
+    return;
+  }
+  phase = { kind: "downloading", downloaded: 0, total: current.size || null };
   renderUpdate();
+  syncSettingsUpdate();
+  setUpdatePercent(0, phase.total);
+  try {
+    await invoke("install_update", { version: current.version, attempt });
+    if (attempt !== updateAttempt) return;
+    phase = { kind: "idle" };
+    drainPendingUpdateState();
+    renderUpdate();
+    syncSettingsUpdate();
+  } catch (err) {
+    if (attempt !== updateAttempt) return;
+    phase = { kind: "error", message: String(err) };
+    drainPendingUpdateState();
+    renderUpdate();
+    syncSettingsUpdate();
+    // The release may have moved since the banner was shown; the error text
+    // stays up, but Retry and the banner must reflect the new release.
+    void checkUpdate("recovery");
+  }
+}
+async function checkUpdate(source: "manual" | "recovery" = "manual") {
+  if (skipping) return;
+  const manual = source === "manual";
+  if (manual && checking) return;
+  if (!manual && installBusy(phase)) return;
+  const op = ++checkOp;
+  if (manual) {
+    checking = true;
+    updateCheck = { kind: "checking" };
+    syncSettingsUpdate();
+  }
+  try {
+    if (manual && skippedVersion()) {
+      try { await persistSkippedVersion(""); }
+      catch (err) {
+        if (op !== checkOp) return;
+        if (!skipping && !installBusy(phase)) {
+          updateCheck = { kind: "error", error: String(err) };
+          renderUpdate();
+          syncSettingsUpdate();
+        }
+        return;
+      }
+      if (op !== checkOp) return;
+    }
+    let snapshot: UpdateSnapshot;
+    try { snapshot = await invoke("check_update"); }
+    catch (err) {
+      if (op !== checkOp) return;
+      if (manual) {
+        if (installBusy(phase) || skipping) {
+          updateCheck = { kind: "idle" };
+          if (!skipping) syncSettingsUpdate();
+        } else {
+          updateCheck = { kind: "error", error: String(err) };
+          renderUpdate();
+          syncSettingsUpdate();
+        }
+        return;
+      }
+      if (installBusy(phase) || skipping) return;
+      try {
+        const cached = await invoke("get_update");
+        if (op !== checkOp || installBusy(phase) || skipping) return;
+        const priorVersion = update?.version;
+        const adopted = adoptUpdateSnapshot(cached);
+        if (adopted.accepted) {
+          if (!adopted.duplicate && phase.kind === "error" && update?.version !== priorVersion) phase = { kind: "idle" };
+          renderUpdate();
+          syncSettingsUpdate();
+        }
+      } catch { /* Keep the error state for the next retry. */ }
+      return;
+    }
+    if (op !== checkOp) return;
+    // The install or a skip may have started while this check was in flight;
+    // its result is stale then, and must not touch the busy state.
+    if (installBusy(phase)) {
+      if (manual) {
+        updateCheck = { kind: "idle" };
+        if (!skipping) syncSettingsUpdate();
+      }
+      return;
+    }
+    if (skipping) {
+      if (manual) updateCheck = { kind: "idle" };
+      return;
+    }
+    const previousVersion = update?.version;
+    const adopted = adoptUpdateSnapshot(snapshot);
+    if (!adopted.accepted) {
+      // A newer update event already landed while this check was in flight.
+      if (manual) { updateCheck = { kind: "idle" }; syncSettingsUpdate(); }
+      return;
+    }
+    if (!adopted.duplicate && phase.kind === "error" && update?.version !== previousVersion) phase = { kind: "idle" };
+    if (manual) updateCheck = update ? { kind: "idle" } : { kind: "upToDate" };
+    renderUpdate();
+    syncSettingsUpdate();
+  } finally {
+    if (op === checkOp) {
+      checking = false;
+      if (updateCheck.kind === "checking") {
+        updateCheck = { kind: "idle" };
+        syncSettingsUpdate();
+      }
+    }
+  }
 }
 $("update").addEventListener("click", async (e) => {
   const b = (e.target as HTMLElement).closest("button");
-  if (!b || !update) return;
+  if (!b || !update || skipping) return;
   if (b.hasAttribute("data-notes")) invoke("open_url", { url: update.page });
   else if (b.hasAttribute("data-skip")) {
-    try { localStorage.setItem(SKIP_KEY, update.version); } catch {}
-    phase = { kind: "idle" };
+    if (installBusy(phase) || skipping) return;
+    const version = update.version;
+    // Invalidate any in-flight release-page callbacks before skipping.
+    updateAttempt += 1;
+    skipping = true;
     renderUpdate();
-  } else if (b.hasAttribute("data-install")) {
-    const attempt = ++updateAttempt;
-    const attemptedVersion = update.version;
-    // Without an in-place install the backend only opens the release page;
-    // open it here so the banner never claims to be downloading.
-    if (!update.canInstall) {
-      const page = update.page;
-      await openUpdatePage(
-        () => invoke("open_url", { url: page }),
-        () => attempt === updateAttempt && update?.version === attemptedVersion,
-        () => {
-          if (phase.kind === "error") { phase = { kind: "idle" }; renderUpdate(); }
-        },
-        (message) => {
-          phase = { kind: "error", message };
-          renderUpdate();
-          checkUpdate();
-        },
-      );
-      return;
-    }
-    phase = { kind: "downloading", downloaded: 0, total: update.size || null };
-    renderUpdate();
+    syncSettingsUpdate();
+    const op = ++skipOp;
     try {
-      await invoke("install_update", { version: update.version, attempt });
-      phase = { kind: "idle" };
-      renderUpdate();
+      await persistSkippedVersion(version);
+      if (!installBusy(phase) && op === skipOp) {
+        phase = { kind: "idle" };
+        updateCheck = { kind: "idle" };
+      }
     } catch (err) {
-      phase = { kind: "error", message: String(err) };
+      if (op === skipOp) toast(esc(String(err)), "err");
+    } finally {
+      skipping = false;
       renderUpdate();
-      // The release may have moved since the banner was shown; the error text
-      // stays up, but Retry and the banner must reflect the new release.
-      checkUpdate();
+      syncSettingsUpdate();
     }
+  } else if (b.hasAttribute("data-install")) {
+    void startInstallUpdate();
   }
+});
+$("set-check-update").addEventListener("click", () => {
+  if (showSettingsUpdate()) void startInstallUpdate();
+  else void checkUpdate("manual");
 });
 // Progress for an in-place update, streamed by the installer download. Tauri
 // does not promise the event lands before the invoke reply, so a late event
@@ -1827,6 +2065,7 @@ listen("update-progress", (e) => {
     if (phase.kind !== kind) {
       phase = { kind };
       renderUpdate();
+      syncSettingsUpdate();
     }
   }
 }).catch(() => {});
@@ -1840,6 +2079,7 @@ async function boot() {
   state.pending = s.pending;
   state.version = s.version;
   $("version").textContent = t("about.version", { version: s.version });
+  syncSettingsUpdate();
   ingest(s.items);
   nextPending();
   loadIntegration();
@@ -1848,8 +2088,27 @@ async function boot() {
   let tick = 0;
   setInterval(() => { if (!state.integration?.lastSeen || ++tick % 8 === 0) loadIntegration(); }, 2000);
   window.addEventListener("focus", () => loadIntegration());
-  setTimeout(checkUpdate, 5000);
-  setInterval(checkUpdate, 12 * 60 * 60 * 1000);
+  await migrateSkippedUpdate();
+  await listen("update", (e) => {
+    if (installBusy(phase)) {
+      pendingUpdate = stashUpdateSnapshot(pendingUpdate, e.payload);
+      return;
+    }
+    const previousVersion = update?.version;
+    const adopted = adoptUpdateSnapshot(e.payload);
+    if (!adopted.accepted) return;
+    if (!adopted.duplicate && phase.kind === "error" && update?.version !== previousVersion) phase = { kind: "idle" };
+    if (!adopted.duplicate && update && updateCheck.kind !== "checking") updateCheck = { kind: "idle" };
+    renderUpdate();
+    syncSettingsUpdate();
+  });
+  try {
+    const adopted = adoptUpdateSnapshot(await invoke("get_update"));
+    if (adopted.accepted) {
+      renderUpdate();
+      syncSettingsUpdate();
+    }
+  } catch { /* The tray still pushes updates when it finds one. */ }
   await listen("downloads", (e) => ingest(e.payload));
   // A one-time setting finished (when-done fired, or the queue's start time came).
   await listen("settings", (e) => {
@@ -1859,6 +2118,16 @@ async function boot() {
     if (previous) {
       setWhenDone = unchangedDraft(previous.whenDone, setWhenDone, e.payload.whenDone, open);
       setStartAt = unchangedDraft(previous.startAt, setStartAt, e.payload.startAt, open);
+      const drafts = updateSettingsDraft(
+        { autoCheckUpdates: previous.autoCheckUpdates !== false, updateIntervalHours: previous.updateIntervalHours },
+        { autoCheckUpdates: setAutoCheckUpdates, updateIntervalHours: setUpdateInterval },
+        { autoCheckUpdates: e.payload.autoCheckUpdates !== false, updateIntervalHours: e.payload.updateIntervalHours },
+        open,
+      );
+      setAutoCheckUpdates = drafts.autoCheckUpdates;
+      setUpdateInterval = drafts.updateIntervalHours;
+      $("set-auto-check-updates").checked = setAutoCheckUpdates;
+      renderUpdateInterval();
       if (open) { renderWhenDoneChoice(); renderStartAt(); }
     }
     state.settings = e.payload;
@@ -1867,6 +2136,8 @@ async function boot() {
     applyLanguage(language);
     setLanguage = language;
     renderLanguage();
+    renderUpdate();
+    syncSettingsUpdate();
   });
   await listen("incoming", () => invoke("get_state").then((s) => { state.pending.push(...s.pending); nextPending(); }));
   await listen("power", (e) => showPower(e.payload));

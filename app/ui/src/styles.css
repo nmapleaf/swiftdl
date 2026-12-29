@@ -458,6 +458,8 @@ label.set-row { cursor: default; }
 .sr-text { flex: 1; min-width: 0; }
 .sr-text b { display: block; font-weight: 550; }
 .sr-text span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-update-line { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.sr-text .set-update-line > span { display: inline; }
 .step { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); }
 code { font: 11.5px ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); color: var(--text-2); user-select: text; }
 .set-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
