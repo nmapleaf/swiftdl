@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Plain HTTP downloads, direct media downloads and streams share the same global `SpeedLimiter` token bucket; BitTorrent sessions are limited independently through `librqbit` (minimum 16 KiB/s), and `yt-dlp` processes follow the configured limit independently (a running `yt-dlp` picks up a changed limit on its next start) (#93).
+- Video sites other than YouTube download direct video and audio streams with SwiftDL's multi-connection engine; a direct video track uses the format's own `http_chunk_size`, with YouTube falling back to 16 connections and other sites to 8 connections when it is absent, while a separate audio track uses 2 connections (#93).
+
+### Changed
+- yt-dlp splits the configured speed limit across concurrent fragments only for the actually selected segmented format (including when reusing a cached YouTube lookup); a plain single-file download (including `https+https` combined protocols) uses the full limit, and when format information is unavailable it falls back to one connection at the full limit (#93).
+- The HTTP download engine replaces slow connections, races slow tail segments, backs off on HTTP 429/503 with `Retry-After`, uses fewer connections for small files, reuses probe connections and validates `Content-Range` responses (#91).
+- Stream downloads back off on HTTP 429/503 with `Retry-After`, hedge slow pieces with a second request, and draw from the shared speed limiter (#93).
+
 ### Fixed
 - Opening the New download dialog no longer reads the clipboard and probes a link automatically (#75).
 - Windows downloads mark new `.part` files as sparse and check free disk space before preallocating, avoiding long stalls and double zero-filling; a failed save keeps paused downloads and their original error (#57).

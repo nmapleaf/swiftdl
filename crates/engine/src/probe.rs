@@ -1,7 +1,7 @@
 //! Probing: one small request that tells us how big the file is, whether the
 //! server supports byte ranges (i.e. we can split it), and what to call it.
 
-use crate::download::{Client, get_following_redirects, origin};
+use crate::download::{Client, ScopedCookie, get_following_redirects, origin};
 use anyhow::{Result, bail};
 use percent_encoding::percent_decode_str;
 use reqwest::{StatusCode, header};
@@ -39,18 +39,43 @@ fn direct_url(url: &str) -> String {
 /// range support and gives the size. A `200` means the server ignored the
 /// range, so we must download in a single stream.
 pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> Result<RemoteFile> {
+    probe_with_cookies(client, url, headers, None).await
+}
+
+pub async fn probe_with_cookies(
+    client: &Client,
+    url: &str,
+    headers: &header::HeaderMap,
+    scoped_cookies: Option<&[ScopedCookie]>,
+) -> Result<RemoteFile> {
     let target_url = direct_url(url);
     let trusted = [origin(url)];
-    let mut resp =
-        get_following_redirects(client, &target_url, headers, &trusted, Some("bytes=0-0"))
-            .await?;
+    let mut resp = get_following_redirects(
+        client,
+        &target_url,
+        headers,
+        &trusted,
+        Some("bytes=0-0"),
+        scoped_cookies,
+        None,
+    )
+    .await?;
 
     // Some endpoints reject `Range: bytes=0-0` even though a plain GET succeeds.
     if matches!(
         resp.status(),
         StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
     ) {
-        resp = get_following_redirects(client, &target_url, headers, &trusted, None).await?;
+        resp = get_following_redirects(
+            client,
+            &target_url,
+            headers,
+            &trusted,
+            None,
+            scoped_cookies,
+            None,
+        )
+        .await?;
     }
 
     let status = resp.status();
@@ -85,14 +110,20 @@ pub async fn probe(client: &Client, url: &str, headers: &header::HeaderMap) -> R
         bail!("This link opens a web page, not a file. The site may need you to sign in or confirm first.");
     }
 
-    Ok(RemoteFile {
+    let remote = RemoteFile {
         url: final_url.to_string(),
         size,
         resumable,
         filename,
         etag: header_str(h, header::ETAG).map(str::to_string),
         last_modified: header_str(h, header::LAST_MODIFIED).map(str::to_string),
-    })
+    };
+    // Reading the one byte leaves the connection open, so the download's first
+    // request can use it instead of connecting again.
+    if status == StatusCode::PARTIAL_CONTENT && resp.content_length() == Some(1) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), resp.bytes()).await;
+    }
+    Ok(remote)
 }
 
 fn header_str(h: &header::HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -188,5 +219,79 @@ mod tests {
         assert_eq!(remote.filename, "stream.bin");
         assert_eq!(remote.size, None);
         assert!(!remote.resumable);
+    }
+
+    #[tokio::test]
+    async fn probe_reuses_the_connection_for_the_next_request() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let data: Arc<Vec<u8>> = Arc::new((0..1000u32).map(|i| (i % 251) as u8).collect());
+        let size = data.len() as u64;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counted = accepts.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let data = data.clone();
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut range = None;
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if h == "\r\n" {
+                                break;
+                            }
+                            if let Some(v) = h.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                                let v = v.trim().to_string();
+                                if let Some((a, b)) = v.split_once('-') {
+                                    range = Some((
+                                        a.parse::<usize>().unwrap_or(0),
+                                        b.parse::<usize>().unwrap_or(0),
+                                    ));
+                                }
+                            }
+                        }
+                        let (a, b) = range.unwrap_or((0, data.len() - 1));
+                        let end = b.min(data.len() - 1);
+                        let body = &data[a.min(end)..=end];
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{end}/{}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                            data.len(),
+                            body.len()
+                        );
+                        if writer.write_all(head.as_bytes()).is_err() {
+                            return;
+                        }
+                        if writer.write_all(body).is_err() {
+                            return;
+                        }
+                        let _ = writer.flush();
+                    }
+                });
+            }
+        });
+        let client = crate::build_client().unwrap();
+        let url = format!("http://127.0.0.1:{port}/file.bin");
+        let first = probe(&client, &url, &header::HeaderMap::new()).await.unwrap();
+        let second = probe(&client, &url, &header::HeaderMap::new()).await.unwrap();
+        assert_eq!(first.size, Some(size));
+        assert_eq!(second.size, Some(size));
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "the second request must reuse the kept-alive connection"
+        );
     }
 }

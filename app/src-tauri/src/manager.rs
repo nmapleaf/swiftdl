@@ -346,6 +346,7 @@ impl<R: Runtime> DownloadManager<R> {
         data_dir: PathBuf,
         default_download_dir: PathBuf,
     ) -> Result<Arc<Self>> {
+        crate::media::cleanup_stale_lookups_in(&data_dir.join("cache"));
         std::fs::create_dir_all(&data_dir)?;
         let mut settings: Settings = load_json(&data_dir.join("settings.json")).unwrap_or_default();
         settings.tidy_categories();
@@ -448,16 +449,19 @@ impl<R: Runtime> DownloadManager<R> {
             let occupied: HashSet<PathBuf> = g
                 .items
                 .iter()
-                .flat_map(|i| {
-                    let mut state = i.path.as_os_str().to_owned();
+                .map(|i| &i.path)
+                .chain(g.running.values().map(|r| &r.path))
+                .flat_map(|path| {
+                    let mut state = path.as_os_str().to_owned();
                     state.push(".swiftdl");
                     let mut temp = state.clone();
                     temp.push(".tmp");
                     [
-                        i.path.clone(),
-                        swiftdl_engine::part_path(&i.path),
+                        path.clone(),
+                        swiftdl_engine::part_path(path),
                         PathBuf::from(state),
                         PathBuf::from(temp),
+                        path.with_extension("parts"),
                     ]
                 })
                 .map(|p| path_key(&p))
@@ -553,8 +557,13 @@ impl<R: Runtime> DownloadManager<R> {
     }
 
     pub fn remove(self: &Arc<Self>, ids: &[u64], delete_files: bool) {
-        let removed: Vec<Item> = {
+        let (removed, running_ids): (Vec<Item>, HashSet<u64>) = {
             let mut g = self.inner.lock().unwrap();
+            let running_ids: HashSet<u64> = ids
+                .iter()
+                .filter(|id| g.running.contains_key(id))
+                .copied()
+                .collect();
             for id in ids {
                 if let Some(r) = g.running.get(id) {
                     r.cancel.cancel();
@@ -564,11 +573,11 @@ impl<R: Runtime> DownloadManager<R> {
                 .into_iter()
                 .partition(|i| ids.contains(&i.id));
             g.items = keep;
-            gone
+            (gone, running_ids)
         };
         for item in &removed {
             // Running ones clean up their own temp files when their task ends.
-            if item.status != Status::Downloading {
+            if !running_ids.contains(&item.id) {
                 remove_temp_files(&item.path);
             }
             if delete_files && item.status == Status::Completed {
@@ -724,9 +733,10 @@ impl<R: Runtime> DownloadManager<R> {
     /// Starts looking a YouTube video up, so its download starts at once.
     pub fn prepare(self: &Arc<Self>, inc: &Incoming) {
         let (client, url, headers) = (self.client.clone(), inc.url.clone(), inc.headers());
-        tauri::async_runtime::spawn(
-            async move { crate::media::prepare(&client, &url, headers).await },
-        );
+        tauri::async_runtime::spawn(async move {
+            let cancel = CancellationToken::new();
+            crate::media::prepare(&client, &url, headers, &cancel).await
+        });
     }
 
     pub fn incoming(self: &Arc<Self>, inc: Incoming) {
@@ -1126,6 +1136,7 @@ impl<R: Runtime> DownloadManager<R> {
                             headers: to_header_map(&item.headers),
                             restart: false,
                             mirrors: item.mirrors.clone(),
+                            max_request: None,
                         };
                         let progress = Arc::new(Progress::default());
                         progress
@@ -1187,8 +1198,17 @@ impl<R: Runtime> DownloadManager<R> {
                             audio,
                             dest: req.dest.clone(),
                             headers: req.headers.clone(),
+                            source_url: req.url.clone(),
                         };
-                        crate::stream::run(&this.client, job, progress, note, cancel).await
+                        crate::stream::run(
+                            &this.client,
+                            job,
+                            progress,
+                            note,
+                            cancel,
+                            this.limiter.clone(),
+                        )
+                        .await
                     }
                     Kind::Media(format) => {
                         let headers = req
@@ -1202,10 +1222,19 @@ impl<R: Runtime> DownloadManager<R> {
                             url: req.url.clone(),
                             format,
                             dest: req.dest.clone(),
+                            cache_dir: this.data_dir.join("cache"),
                             headers,
                             extras: this.settings().video_extras(),
                         };
-                        crate::media::run(&this.client, job, progress, note, cancel).await
+                        crate::media::run(
+                            &this.client,
+                            job,
+                            progress,
+                            note,
+                            cancel,
+                            this.limiter.clone(),
+                        )
+                        .await
                     }
                     Kind::Torrent(files) => {
                         // A torrent saves into a folder; `dest` is its name inside it.
@@ -1218,7 +1247,15 @@ impl<R: Runtime> DownloadManager<R> {
                             files,
                             seed,
                         };
-                        crate::torrent::run(&this.client, job, progress, note, cancel).await
+                        crate::torrent::run(
+                            &this.client,
+                            job,
+                            progress,
+                            note,
+                            cancel,
+                            this.limiter.clone(),
+                        )
+                        .await
                     }
                     Kind::Ftp => {
                         crate::ftp::run(req.url.clone(), req.dest.clone(), progress, cancel).await
@@ -1269,6 +1306,10 @@ impl<R: Runtime> DownloadManager<R> {
         {
             let mut g = self.inner.lock().unwrap();
             let running = g.running.remove(&id);
+            let removed_path_in_use = running.as_ref().is_some_and(|r| {
+                let key = path_key(&r.path);
+                g.items.iter().any(|i| path_key(&i.path) == key)
+            });
             let notify_enabled = g.settings.notify_on_complete;
             let extract_enabled = g.settings.extract_archives;
             let language = g.settings.language.clone();
@@ -1276,7 +1317,9 @@ impl<R: Runtime> DownloadManager<R> {
                 None => {
                     // Removed while running: drop what it left behind.
                     if let Some(r) = &running {
-                        remove_temp_files(&r.path);
+                        if !removed_path_in_use {
+                            remove_temp_files(&r.path);
+                        }
                     }
                 }
                 Some(item) => {
@@ -2003,20 +2046,24 @@ fn available_dest(dir: &Path, filename: &str, occupied: &HashSet<PathBuf>) -> Pa
             state.push(".swiftdl");
             let mut temp = state.clone();
             temp.push(".tmp");
+            let parts = path.with_extension("parts");
             !occupied.contains(&path_key(path))
                 && !occupied.contains(&path_key(&swiftdl_engine::part_path(path)))
                 && !occupied.contains(&path_key(&PathBuf::from(&state)))
                 && !occupied.contains(&path_key(&PathBuf::from(&temp)))
+                && !occupied.contains(&path_key(&parts))
                 && !path.exists()
                 && !swiftdl_engine::part_path(path).exists()
                 && !PathBuf::from(state).exists()
                 && !PathBuf::from(temp).exists()
+                && !parts.exists()
         })
         .unwrap()
 }
 
 fn remove_temp_files(path: &Path) {
     crate::media::cleanup(path);
+    crate::stream::cleanup(path);
     let _ = std::fs::remove_file(swiftdl_engine::part_path(path));
     let mut state = path.as_os_str().to_owned();
     state.push(".swiftdl");
@@ -2242,6 +2289,94 @@ mod lock_regression_tests {
             available_dest(&dir, "b.bin", &occupied),
             dir.join("b (1).bin")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn available_dest_avoids_existing_and_occupied_parts_dirs() {
+        let dir =
+            std::env::temp_dir().join(format!("swiftdl-parts-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("existing.parts")).unwrap();
+        assert_eq!(
+            available_dest(&dir, "existing.bin", &HashSet::new()),
+            dir.join("existing (1).bin")
+        );
+        let occupied: HashSet<PathBuf> = [path_key(&dir.join("occupied.parts"))]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            available_dest(&dir, "occupied.bin", &occupied),
+            dir.join("occupied (1).bin")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removed_running_task_still_reserves_its_path_until_cleanup() {
+        let mgr = DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        mgr.inner.lock().unwrap().settings.max_concurrent = 0;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "swiftdl-removed-running-path-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = || AddRequest {
+            url: "https://example.invalid/movie".into(),
+            filename: "movie.mp4".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: Some(100),
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        };
+        let old_id = mgr.add(request());
+        let old_path = mgr
+            .snapshot()
+            .into_iter()
+            .find(|item| item.id == old_id)
+            .unwrap()
+            .path;
+        assert_eq!(old_path, dir.join("movie.mp4"));
+        mgr.inner.lock().unwrap().running.insert(
+            old_id,
+            Running {
+                path: old_path.clone(),
+                cancel: CancellationToken::new(),
+                progress: Arc::new(Progress::default()),
+                last: (0, Instant::now()),
+                speed: 0.0,
+                note: Default::default(),
+            },
+        );
+        mgr.remove(&[old_id], false);
+        assert!(mgr.snapshot().iter().all(|item| item.id != old_id));
+        assert!(mgr.inner.lock().unwrap().running.contains_key(&old_id));
+
+        let new_id = mgr.add(request());
+        let new_item = mgr
+            .snapshot()
+            .into_iter()
+            .find(|item| item.id == new_id)
+            .unwrap();
+        assert_eq!(new_item.path, dir.join("movie (1).mp4"));
+        let new_parts = new_item.path.with_extension("parts");
+        std::fs::create_dir_all(&new_parts).unwrap();
+        let protected = new_parts.join("v-000000");
+        std::fs::write(&protected, b"new task parts").unwrap();
+
+        mgr.finish(old_id, Ok(Outcome::Paused));
+        assert!(!mgr.inner.lock().unwrap().running.contains_key(&old_id));
+        assert_eq!(std::fs::read(&protected).unwrap(), b"new task parts");
+        assert!(new_parts.is_dir());
         let _ = std::fs::remove_dir_all(dir);
     }
 

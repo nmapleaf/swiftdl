@@ -9,13 +9,23 @@
 use anyhow::{Context, Result, anyhow, bail};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions};
 use serde::Serialize;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use swiftdl_engine::header::HeaderMap;
-use swiftdl_engine::{CancellationToken, Client, Outcome, Progress};
+use swiftdl_engine::{CancellationToken, Client, Outcome, Progress, SpeedLimiter};
 use tokio::sync::OnceCell;
+
+const BLOCK: u64 = 16 * 1024;
+
+fn torrent_limit_bps(limiter: &SpeedLimiter) -> Option<NonZeroU32> {
+    limiter
+        .is_limited()
+        .then(|| NonZeroU32::new(limiter.rate().clamp(BLOCK, u32::MAX as u64) as u32))
+        .flatten()
+}
 
 /// A magnet link, or the address or path of a .torrent file.
 pub fn is_torrent(url: &str, filename: Option<&str>) -> bool {
@@ -126,7 +136,7 @@ pub struct Job {
 /// Downloads a torrent, reporting into `progress` and `note`. Cancelling
 /// stops it and keeps what's done; running it again checks the existing
 /// pieces and continues.
-pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: crate::media::Note, cancel: CancellationToken) -> Result<Outcome> {
+pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: crate::media::Note, cancel: CancellationToken, limiter: Arc<SpeedLimiter>) -> Result<Outcome> {
     let set_note = |t: Option<String>| *note.lock().unwrap() = t;
     set_note(Some(if job.url.starts_with("magnet:") { "Finding peers".into() } else { "Starting".into() }));
     let session = session().await?;
@@ -144,6 +154,10 @@ pub async fn run(client: &Client, job: Job, progress: Arc<Progress>, note: crate
     };
 
     let outcome = loop {
+        let limit = torrent_limit_bps(&limiter);
+        if session.ratelimits.get_download_bps() != limit {
+            session.ratelimits.set_download_bps(limit);
+        }
         let stats = handle.stats();
         if let Some(e) = &stats.error {
             break Err(anyhow!("{e}"));
@@ -370,6 +384,14 @@ mod tests {
         assert_eq!(parse_open_arg(&args(&["swiftdl", "--open", "magnet:?xt=urn:btih:abc"])).unwrap().url, "magnet:?xt=urn:btih:abc");
         assert!(parse_open_arg(&args(&["swiftdl", "--add", "xyz"])).is_none());
     }
+
+    #[test]
+    fn torrent_limits_are_clamped_to_a_whole_block() {
+        assert_eq!(torrent_limit_bps(&SpeedLimiter::new(0)), None);
+        assert_eq!(torrent_limit_bps(&SpeedLimiter::new(1024)).map(|v| v.get()), Some(16 * 1024));
+        assert_eq!(torrent_limit_bps(&SpeedLimiter::new(500_000)).map(|v| v.get()), Some(500_000));
+        assert_eq!(torrent_limit_bps(&SpeedLimiter::new(u64::MAX)).map(|v| v.get()), Some(u32::MAX));
+    }
 }
 
 /// Downloads from the real BitTorrent network for a while; run on demand:
@@ -402,7 +424,7 @@ mod live {
                 }
                 c.cancel();
             });
-            let outcome = run(&client, job, progress.clone(), note, cancel).await.unwrap();
+            let outcome = run(&client, job, progress.clone(), note, cancel, Arc::new(SpeedLimiter::new(0))).await.unwrap();
             watch.await.unwrap();
             println!("outcome: {:?}, kept {} MB", matches!(outcome, Outcome::Paused), progress.downloaded.load(Ordering::Relaxed) / 1_000_000);
             assert!(progress.downloaded.load(Ordering::Relaxed) > 0, "nothing downloaded");
