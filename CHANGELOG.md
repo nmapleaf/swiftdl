@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 - Finished downloads can be renamed from their right-click menu or with `F2`, updating the file or folder on disk and its category (#100).
 - The main window's size, position and maximized state are remembered across restarts in `window.json`, guarded against off-screen monitors and minimum-size violations (#106).
