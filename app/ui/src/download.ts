@@ -199,9 +199,9 @@ function qualityName(q: Quality) {
 function localizedNote(note: string) {
   // The backend has stable progress notes, while tool and network errors stay
   // verbatim. Preserve a numeric tool-download percentage across locales.
-  const downloading = /^Downloading (.+?)(?: · (\d+)%)?$/.exec(note);
-  if (downloading) return t(downloading[2] ? "download.downloadingTools" : "download.downloadingToolsShort", { label: downloading[1], progress: downloading[2] ? `${downloading[2]}%` : "" });
   if (note === "Getting video details") return t("download.gettingVideoDetails");
+  const downloading = /^(?:Downloading|Getting) (.+?)(?: · (\d+)%)?$/.exec(note);
+  if (downloading) return t(downloading[2] ? "download.downloadingTools" : "download.downloadingToolsShort", { label: downloading[1], progress: downloading[2] ? `${downloading[2]}%` : "" });
   const unpacking = /^Unpacking (.+)$/.exec(note);
   if (unpacking) return t("download.unpacking", { label: unpacking[1] });
   if (note === "Merging video and audio") return t("download.merging");

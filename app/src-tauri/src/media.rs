@@ -391,6 +391,27 @@ const FFMPEG_EXE: &str = if cfg!(windows) {
     "ffmpeg"
 };
 
+const DENO_EXE: &str = if cfg!(windows) { "deno.exe" } else { "deno" };
+
+fn deno_path() -> PathBuf {
+    tools_dir().join("deno").join(DENO_EXE)
+}
+
+fn deno_asset() -> &'static str {
+    match (
+        cfg!(windows),
+        cfg!(target_os = "macos"),
+        cfg!(target_arch = "aarch64"),
+    ) {
+        (true, _, true) => "deno-aarch64-pc-windows-msvc.zip",
+        (true, _, false) => "deno-x86_64-pc-windows-msvc.zip",
+        (_, true, true) => "deno-aarch64-apple-darwin.zip",
+        (_, true, false) => "deno-x86_64-apple-darwin.zip",
+        (_, false, true) => "deno-aarch64-unknown-linux-gnu.zip",
+        (_, false, false) => "deno-x86_64-unknown-linux-gnu.zip",
+    }
+}
+
 /// Folder holding ffmpeg: our own copy (Windows), or the system's.
 fn ffmpeg_dir() -> Option<PathBuf> {
     let own = tools_dir().join("ffmpeg");
@@ -489,6 +510,207 @@ fn unpack_zip(zip: &Path, dest: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn remove_dir_all_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+type DenoVerifyCache = Mutex<Option<(PathBuf, u64, Option<SystemTime>)>>;
+
+static VERIFIED_OWN_DENO: LazyLock<DenoVerifyCache> = LazyLock::new(|| Mutex::new(None));
+
+fn verify_deno_binary(path: &Path) -> bool {
+    command(path)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn deno_file_key(path: &Path) -> Option<(PathBuf, u64, Option<SystemTime>)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
+
+fn usable_own_deno_with(
+    path: &Path,
+    cache: &DenoVerifyCache,
+    verify: impl FnOnce(&Path) -> bool,
+) -> bool {
+    let Some(key) = deno_file_key(path) else {
+        return false;
+    };
+    if cache.lock().unwrap().as_ref() == Some(&key) {
+        return true;
+    }
+    let ok = verify(path);
+    let mut slot = cache.lock().unwrap();
+    if ok && deno_file_key(path).as_ref() == Some(&key) {
+        *slot = Some(key);
+        true
+    } else {
+        *slot = None;
+        false
+    }
+}
+
+fn usable_own_deno(path: &Path) -> bool {
+    usable_own_deno_with(path, &VERIFIED_OWN_DENO, verify_deno_binary)
+}
+
+fn install_deno_archive(zip: &Path, dir: &Path) -> Result<()> {
+    install_deno_archive_with(zip, dir, &verify_deno_binary)
+}
+
+/// Extracts only a non-empty regular `DENO_EXE` into a brand-new `dir.new`,
+/// runs `verify` on it before replacing `dir`, and removes the completed zip.
+fn install_deno_archive_with(zip: &Path, dir: &Path, verify: &dyn Fn(&Path) -> bool) -> Result<()> {
+    let fresh = dir.with_extension("new");
+    let mut created_fresh = false;
+    let installed = (|| -> Result<()> {
+        remove_dir_all_if_exists(&fresh)?;
+        std::fs::create_dir(&fresh)?;
+        created_fresh = true;
+        let fresh_bin = fresh.join(DENO_EXE);
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(zip)?)?;
+        if archive.has_duplicate_names() {
+            bail!("Deno archive contains duplicate entries");
+        }
+        let mut written = false;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let Some(rel) = entry.enclosed_name() else {
+                continue;
+            };
+            if rel != Path::new(DENO_EXE) {
+                continue;
+            }
+            if let Some(mode) = entry.unix_mode() {
+                if mode & 0o170000 == 0o120000 {
+                    bail!("refusing to install Deno from a symlink entry");
+                }
+            }
+            if written {
+                bail!("archive contains more than one Deno binary");
+            }
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&fresh_bin)?;
+            let bytes = std::io::copy(&mut entry, &mut out)?;
+            if bytes == 0 {
+                bail!("Deno binary in the archive is empty");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            }
+            written = true;
+        }
+        if !written || deno_file_key(&fresh_bin).is_none() {
+            bail!("Deno wasn't usable in the archive");
+        }
+        if !verify(&fresh_bin) {
+            bail!("unpacked Deno failed to run");
+        }
+        remove_dir_all_if_exists(dir)?;
+        std::fs::rename(&fresh, dir)?;
+        *VERIFIED_OWN_DENO.lock().unwrap() = None;
+        Ok(())
+    })();
+    let _ = remove_regular_nofollow(zip);
+    match installed {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            if created_fresh {
+                let _ = std::fs::remove_dir_all(&fresh);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Downloads Deno if no JavaScript runtime is available, for YouTube videos
+/// that need a signed-in session to be read by yt-dlp.
+async fn ensure_runtime(
+    client: &Client,
+    note: &Note,
+    cancel: &CancellationToken,
+) -> Result<Option<()>> {
+    let _guard = tokio::select! {
+        _ = cancel.cancelled() => {
+            *note.lock().unwrap() = None;
+            return Ok(None);
+        }
+        guard = TOOLS.lock() => guard,
+    };
+    if cancel.is_cancelled() {
+        *note.lock().unwrap() = None;
+        return Ok(None);
+    }
+    if js_runtime().is_some() {
+        return Ok(Some(()));
+    }
+    crate::log::line(
+        "this video needs your sign-in, and yt-dlp needs a JavaScript runtime for that: downloading Deno",
+    );
+    let zip = tools_dir().join("deno.zip");
+    let dir = tools_dir().join("deno");
+    let url = format!(
+        "https://github.com/denoland/deno/releases/latest/download/{}",
+        deno_asset()
+    );
+    let result: Result<Option<()>> = async {
+        let Some(()) = fetch(client, &url, &zip, note, "Getting Deno", cancel).await? else {
+            *note.lock().unwrap() = None;
+            return Ok(None);
+        };
+        if cancel.is_cancelled() {
+            let _ = remove_regular_nofollow(&zip);
+            *note.lock().unwrap() = None;
+            return Ok(None);
+        }
+        set_note(note, "Unpacking Deno");
+        let (archive_zip, target_dir) = (zip.clone(), dir.clone());
+        let installed = tauri::async_runtime::spawn_blocking(move || {
+            install_deno_archive(&archive_zip, &target_dir)
+        })
+        .await;
+        if cancel.is_cancelled() {
+            *note.lock().unwrap() = None;
+            return Ok(None);
+        }
+        installed.context("Deno install task failed")??;
+        strip_quarantine();
+        *note.lock().unwrap() = None;
+        Ok(Some(()))
+    }
+    .await;
+    match result {
+        Ok(done) => Ok(done),
+        Err(e) => {
+            *note.lock().unwrap() = None;
+            Err(e).context("couldn't download Deno")
+        }
+    }
 }
 
 /// Downloads yt-dlp (and ffmpeg on Windows) if they're missing.
@@ -1160,27 +1382,92 @@ fn headers_for(url: &str, headers: &[(String, String)], with_js: bool) -> Vec<(S
 fn ytdlp_command(ytdlp: &Path) -> Command {
     let mut cmd = command(ytdlp);
     if let Some(rt) = js_runtime() {
-        cmd.args(["--js-runtimes", rt]);
+        cmd.arg("--js-runtimes").arg(rt);
     }
     cmd
 }
 
-/// The first JavaScript runtime yt-dlp supports that's on PATH.
-fn js_runtime() -> Option<&'static str> {
-    static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        let path = std::env::var_os("PATH")?;
-        let exts: &[&str] = if cfg!(windows) {
-            &[".exe", ".cmd"]
-        } else {
-            &[""]
-        };
-        ["deno", "node", "bun", "quickjs"].into_iter().find(|name| {
-            let bin = if *name == "quickjs" { "qjs" } else { name };
-            std::env::split_paths(&path)
-                .any(|d| exts.iter().any(|e| d.join(format!("{bin}{e}")).is_file()))
+/// Our own Deno when installed, otherwise the first JavaScript runtime yt-dlp
+/// supports that's on PATH.
+fn js_runtime() -> Option<String> {
+    let own = deno_path();
+    if usable_own_deno(&own) {
+        return Some(format!("deno:{}", own.display()));
+    }
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let path = std::env::var_os("PATH")?;
+            let exts: &[&str] = if cfg!(windows) {
+                &[".exe", ".cmd"]
+            } else {
+                &[""]
+            };
+            ["deno", "node", "bun", "quickjs"]
+                .into_iter()
+                .find(|name| {
+                    let bin = if *name == "quickjs" { "qjs" } else { name };
+                    std::env::split_paths(&path)
+                        .any(|d| exts.iter().any(|e| d.join(format!("{bin}{e}")).is_file()))
+                })
+                .map(String::from)
         })
-    })
+        .clone()
+}
+
+const FORMAT_UNAVAILABLE_JS_MSG: &str =
+    "This site needs a JavaScript runtime for yt-dlp. Install Node.js or Deno, then try again.";
+
+fn needs_runtime_with(
+    url: &str,
+    headers: &[(String, String)],
+    error: &str,
+    has_runtime: bool,
+) -> bool {
+    if has_runtime || youtube_id(url).is_none() || error.contains(FORMAT_UNAVAILABLE_JS_MSG) {
+        return false;
+    }
+    let has_cookie = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("cookie") && !v.trim().is_empty());
+    if !has_cookie {
+        return false;
+    }
+    let lower = error.to_lowercase();
+    if [
+        "sign in",
+        "signed in",
+        "age-restricted",
+        "inappropriate",
+        "private video",
+        "members",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return true;
+    }
+    lower.contains("javascript runtime") && !lower.contains("requested format is not available")
+}
+
+fn needs_runtime(url: &str, headers: &[(String, String)], error: &str) -> bool {
+    needs_runtime_with(url, headers, error, js_runtime().is_some())
+}
+
+fn raw_last_error(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("ERROR:"))
+        .map(str::trim)
+}
+
+fn runtime_attempt_paused(cancelled: bool, result: &Result<Option<()>>) -> bool {
+    cancelled || matches!(result, Ok(None))
+}
+
+fn exit_after_cancel(exit: Option<bool>, cancelled: bool) -> Option<bool> {
+    if cancelled { None } else { exit }
 }
 
 // ---------- probing ----------
@@ -1202,6 +1489,28 @@ pub struct MediaInfo {
     pub site: String,
     pub duration: Option<f64>,
     pub qualities: Vec<Quality>,
+}
+
+fn enough_qualities(i: &MediaInfo) -> bool {
+    i.qualities.iter().any(|q| {
+        q.label
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap_or("")
+            .parse::<u32>()
+            .is_ok_and(|h| h > 480)
+    })
+}
+
+/// Whether `probe` should follow its quick lookup with a runtime-enabled try.
+/// Without a runtime it never retries, so a failed Deno install preserves the
+/// first error instead of retrying with cookies and overwriting it.
+fn probe_retry_with_runtime(quick: &Result<MediaInfo>, has_runtime: bool) -> bool {
+    has_runtime
+        && match quick {
+            Ok(info) => !enough_qualities(info),
+            Err(_) => true,
+        }
 }
 
 /// What looking up a video is doing right now ("Getting yt-dlp · 40%"), for
@@ -1231,31 +1540,26 @@ pub async fn probe(
         .context("cancelled")?;
     *PROBE_NOTE.lock().unwrap() = None;
     let quick = read_info(tools.ytdlp.clone(), url.to_string(), headers.clone(), false).await;
-    let enough = |i: &MediaInfo| {
-        i.qualities.iter().any(|q| {
-            q.label
-                .split(|c: char| !c.is_ascii_digit())
-                .next()
-                .unwrap_or("")
-                .parse::<u32>()
-                .is_ok_and(|h| h > 480)
-        })
-    };
-    match quick {
-        Ok(info) if enough(&info) || js_runtime().is_none() => Ok(info),
-        quick => {
-            if let Err(e) = &quick {
-                crate::log::line(&format!(
-                    "quick lookup failed, trying with {}: {e:#}",
-                    js_runtime().unwrap_or("")
-                ));
-            }
-            match read_info(tools.ytdlp, url.to_string(), headers, true).await {
-                Ok(info) => Ok(info),
-                // Keep a short list over nothing.
-                Err(e) => quick.or(Err(e)),
+    if let Err(e) = &quick {
+        if needs_runtime(url, &headers, &format!("{e:#}")) {
+            if let Err(err) = ensure_runtime(client, &PROBE_NOTE, &cancel).await {
+                crate::log::line(&format!("{err:#}"));
             }
         }
+    }
+    if !probe_retry_with_runtime(&quick, js_runtime().is_some()) {
+        return quick;
+    }
+    if let Err(e) = &quick {
+        crate::log::line(&format!(
+            "quick lookup failed, trying with {}: {e:#}",
+            js_runtime().unwrap_or_default()
+        ));
+    }
+    match read_info(tools.ytdlp, url.to_string(), headers, true).await {
+        Ok(info) => Ok(info),
+        // Keep a short list or the first error over nothing.
+        Err(e) => quick.or(Err(e)),
     }
 }
 
@@ -1434,26 +1738,30 @@ async fn ytdlp_output(
 // and saves the answer; the download then hands it to yt-dlp
 // (--load-info-json) and starts right away.
 
-/// The video id of a YouTube watch, shorts or youtu.be link.
+/// The video id of a YouTube watch, shorts, live, embed or youtu.be link.
 fn youtube_id(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     let host = u
         .host_str()?
         .trim_start_matches("www.")
         .trim_start_matches("m.");
+    let path_id = ["/shorts/", "/live/", "/embed/"].iter().find_map(|prefix| {
+        u.path()
+            .strip_prefix(prefix)
+            .map(|s| s.trim_end_matches('/').to_string())
+    });
     let id = match host {
-        "youtube.com" | "music.youtube.com" => u
-            .query_pairs()
-            .find(|(k, _)| k == "v")
-            .map(|(_, v)| v.into_owned())
-            .or_else(|| {
-                u.path()
-                    .strip_prefix("/shorts/")
-                    .map(|s| s.trim_end_matches('/').to_string())
-            }),
-        "youtu.be" => Some(u.path().trim_start_matches('/').to_string()),
+        "youtube.com" | "music.youtube.com" => path_id.or_else(|| {
+            u.query_pairs()
+                .find(|(k, _)| k == "v")
+                .map(|(_, v)| v.into_owned())
+        }),
+        "youtu.be" => path_id.or_else(|| Some(u.path().trim_start_matches('/').to_string())),
         _ => None,
     }?;
+    if id.eq_ignore_ascii_case("videoseries") || id.eq_ignore_ascii_case("live_stream") {
+        return None;
+    }
     (id.len() >= 6
         && id
             .chars()
@@ -1657,13 +1965,36 @@ pub async fn prepare(
                 Err(e) => {
                     crate::log::line(&format!(
                         "lookup of {id} with {} failed, trying without: {e:#}",
-                        js_runtime().unwrap_or("")
+                        js_runtime().unwrap_or_default()
                     ));
                     quick().await?
                 }
             }
         } else {
-            quick().await?
+            match quick().await {
+                Ok(j) => j,
+                Err(e)
+                    if !cancel.is_cancelled()
+                        && needs_runtime_with(url, &headers, &format!("{e:#}"), false) =>
+                {
+                    // Pass `has_runtime = false` above and check inside the tools
+                    // lock so a concurrent Deno install still gets a retry here.
+                    // Background lookups use their own note, never PROBE_NOTE.
+                    let installed = ensure_runtime(client, &Note::default(), cancel).await?;
+                    if cancel.is_cancelled() || installed.is_none() {
+                        return Ok(None);
+                    }
+                    ytdlp_json(
+                        tools.ytdlp.clone(),
+                        watch.clone(),
+                        headers.clone(),
+                        true,
+                        Some(cancel),
+                    )
+                    .await?
+                }
+                Err(e) => return Err(e),
+            }
         };
         if cancel.is_cancelled() {
             return Ok(None);
@@ -1827,7 +2158,7 @@ fn last_error(stderr: &str) -> Option<String> {
         .find_map(|l| l.strip_prefix("ERROR: "))
         .map(|e| e.trim().to_string())?;
     if e.contains("Requested format is not available") && js_runtime().is_none() {
-        return Some("This site needs a JavaScript runtime for yt-dlp. Install Node.js or Deno, then try again.".into());
+        return Some(FORMAT_UNAVAILABLE_JS_MSG.into());
     }
     // A stream address the site no longer serves: links like these expire, or
     // work once, and "generic" is yt-dlp's name for a plain address.
@@ -2012,10 +2343,24 @@ pub async fn run(
         true,
     )
     .await?;
+    if exit == Some(false) && !cancel.is_cancelled() {
+        let error = raw_last_error(&stderr).unwrap_or_default();
+        if needs_runtime(&job.url, &job.headers, error) {
+            let installed = ensure_runtime(client, &note, &cancel).await;
+            if runtime_attempt_paused(cancel.is_cancelled(), &installed) {
+                progress.connections.store(0, Ordering::Relaxed);
+                *note.lock().unwrap() = None;
+                return Ok(Outcome::Paused);
+            }
+            if let Err(e) = installed {
+                crate::log::line(&format!("{e:#}"));
+            }
+        }
+    }
     if exit == Some(false) && js_runtime().is_some() && !cancel.is_cancelled() {
         crate::log::line(&format!(
             "yt-dlp failed without {}, retrying with it: {}",
-            js_runtime().unwrap_or(""),
+            js_runtime().unwrap_or_default(),
             last_error(&stderr).unwrap_or_default()
         ));
         set_note(&note, "Starting");
@@ -2064,6 +2409,7 @@ pub async fn run(
     progress.connections.store(0, Ordering::Relaxed);
     *note.lock().unwrap() = None;
 
+    exit = exit_after_cancel(exit, cancel.is_cancelled());
     let outcome = match exit {
         None => Ok(Outcome::Paused),
         Some(true) if job.dest.exists() => {
@@ -3926,6 +4272,472 @@ mod tests {
     }
 
     #[test]
+    fn runtime_needed_only_for_signed_in_youtube_errors_without_runtime() {
+        let url = "https://www.youtube.com/watch?v=M5OCLifZK1w";
+        let cookie = vec![("cookie".to_string(), "SID=1".to_string())];
+        for error in [
+            "Sign in to confirm your age",
+            "This video is age-restricted",
+            "You must be signed in to view this video",
+            "This content may be inappropriate",
+            "Private video",
+            "Join this channel to get access to members-only content",
+            "No JavaScript runtime was found",
+        ] {
+            assert!(
+                needs_runtime_with(url, &cookie, error, false),
+                "expected {error} to need a runtime"
+            );
+            assert!(!needs_runtime_with(url, &cookie, error, true));
+        }
+        assert!(!needs_runtime_with(
+            url,
+            &cookie,
+            "Video unavailable",
+            false
+        ));
+        assert!(!needs_runtime_with(
+            url,
+            &cookie,
+            FORMAT_UNAVAILABLE_JS_MSG,
+            false
+        ));
+        assert!(!needs_runtime_with(
+            url,
+            &cookie,
+            "ERROR: [youtube] M5OCLifZK1w: Requested format is not available",
+            false
+        ));
+        assert!(!needs_runtime_with(
+            url,
+            &cookie,
+            "Requested format is not available: JavaScript runtime unavailable",
+            false
+        ));
+        assert!(needs_runtime_with(
+            url,
+            &cookie,
+            "ERROR: [youtube] Sign in to confirm you're not a bot",
+            false
+        ));
+        // Concurrent prepare paths pass `has_runtime = false` on purpose.
+        assert!(needs_runtime_with(
+            url,
+            &cookie,
+            "Please sign in to continue",
+            false
+        ));
+        assert!(!needs_runtime_with(
+            "https://vimeo.com/123456",
+            &cookie,
+            "Sign in required",
+            false
+        ));
+        for headers in [
+            vec![],
+            vec![("Cookie".to_string(), "".to_string())],
+            vec![("Cookie".to_string(), "   ".to_string())],
+            vec![("X-Other".to_string(), "SID=1".to_string())],
+        ] {
+            assert!(!needs_runtime_with(
+                url,
+                &headers,
+                "Please sign in to continue",
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn deno_asset_names_a_zip_archive() {
+        let asset = deno_asset();
+        assert!(asset.starts_with("deno-"));
+        assert!(asset.ends_with(".zip"));
+    }
+
+    fn deno_archive_fixture(tag: &str, entries: &[(&str, &[u8])]) -> (PathBuf, PathBuf) {
+        let entries: Vec<_> = entries.iter().map(|(n, b)| (*n, *b, None)).collect();
+        deno_archive_with_modes(tag, &entries)
+    }
+
+    fn deno_archive_with_modes(
+        tag: &str,
+        entries: &[(&str, &[u8], Option<u32>)],
+    ) -> (PathBuf, PathBuf) {
+        use std::io::Write as _;
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("swiftdl-deno-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let zip = root.join("deno.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        let base = zip::write::SimpleFileOptions::default();
+        for (name, body, mode) in entries {
+            let options = match mode {
+                Some(mode) => base
+                    .system(zip::System::Unix)
+                    .external_attributes(mode << 16),
+                None => base,
+            };
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(body).unwrap();
+        }
+        writer.finish().unwrap();
+        (root, zip)
+    }
+
+    #[test]
+    fn install_deno_archive_rejects_symlinks_empty_and_dirty_fresh() {
+        // Symlink entry plus unrelated files: nothing except a regular binary may land.
+        let (root, zip) = deno_archive_with_modes(
+            "symlink",
+            &[
+                ("other.txt", b"unrelated", None),
+                ("target", b"#!/bin/sh\n", None),
+                (DENO_EXE, b"target", Some(0o120777)),
+            ],
+        );
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"old install").unwrap();
+        assert!(install_deno_archive_with(&zip, &dir, &|_| true).is_err());
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"old install");
+        assert!(!dir.join(DENO_EXE).exists());
+        assert!(!dir.join("other.txt").exists());
+        assert!(!dir.with_extension("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+
+        // Zero-byte binary is rejected and does not replace the old directory.
+        let (root, zip) = deno_archive_fixture("zero", &[(DENO_EXE, b"")]);
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"old install").unwrap();
+        assert!(install_deno_archive_with(&zip, &dir, &|_| true).is_err());
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"old install");
+        assert!(!dir.with_extension("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+
+        // A failed execution probe never replaces an existing install.
+        let (root, zip) = deno_archive_fixture("badprobe", &[(DENO_EXE, b"#!/bin/sh\n")]);
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"old install").unwrap();
+        assert!(install_deno_archive_with(&zip, &dir, &|_| false).is_err());
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"old install");
+        assert!(!zip.exists());
+        assert!(!dir.with_extension("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+
+        // A `deno.new` that cannot be removed (here a regular file) is never reused.
+        let (root, zip) = deno_archive_fixture("blocked", &[(DENO_EXE, b"#!/bin/sh\n")]);
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"old install").unwrap();
+        let fresh = dir.with_extension("new");
+        std::fs::write(&fresh, b"blocking leftover").unwrap();
+        assert!(install_deno_archive_with(&zip, &dir, &|_| true).is_err());
+        assert!(!zip.exists());
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"blocking leftover");
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"old install");
+        assert!(!dir.join(DENO_EXE).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn usable_own_deno_rejects_empty_symlink_and_non_executable() {
+        let (root, _zip) = deno_archive_fixture("usable", &[]);
+        let bin = root.join("deno");
+        std::fs::write(&bin, b"binary").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Non-empty, executable-bit set, but not a runnable binary.
+        assert!(!verify_deno_binary(&bin));
+        assert!(!usable_own_deno(&bin));
+
+        let empty = root.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!usable_own_deno(&empty));
+        assert!(!usable_own_deno(&root.join("missing")));
+        assert!(!usable_own_deno(&root));
+
+        // Cache hits skip repeat probes, and file changes invalidate the key.
+        let local_cache: DenoVerifyCache = Mutex::new(None);
+        let mut probes = 0usize;
+        assert!(usable_own_deno_with(&bin, &local_cache, |_| {
+            probes += 1;
+            true
+        }));
+        assert!(usable_own_deno_with(&bin, &local_cache, |_| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 1);
+        std::fs::write(&bin, b"binary-longer").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(usable_own_deno_with(&bin, &local_cache, |_| {
+            probes += 1;
+            true
+        }));
+        assert_eq!(probes, 2);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let link = root.join("deno-link");
+            std::os::unix::fs::symlink(&bin, &link).unwrap();
+            assert!(!usable_own_deno(&link));
+
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!usable_own_deno(&bin));
+
+            let script = root.join("working-deno");
+            std::fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(verify_deno_binary(&script));
+            assert!(usable_own_deno(&script));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn probe_preserves_first_error_without_runtime_and_cancellation_pauses() {
+        let media = |label: &str| MediaInfo {
+            title: "t".into(),
+            site: "youtube".into(),
+            duration: None,
+            qualities: vec![Quality {
+                label: label.into(),
+                format: "bv".into(),
+                ext: "mp4".into(),
+                size: None,
+            }],
+        };
+        let first_error = || anyhow!("first YouTube sign-in error");
+
+        let quick: Result<MediaInfo> = Err(first_error());
+        assert!(!probe_retry_with_runtime(&quick, false));
+        if !probe_retry_with_runtime(&quick, false) {
+            // Same `return quick` branch as `probe`.
+            match &quick {
+                Err(e) => assert_eq!(e.to_string(), "first YouTube sign-in error"),
+                Ok(_) => panic!("expected the first lookup error to be returned"),
+            }
+        }
+        let quick_low: Result<MediaInfo> = Ok(media("360p"));
+        assert!(!probe_retry_with_runtime(&quick_low, false));
+        assert!(probe_retry_with_runtime(&quick_low, true));
+        assert!(probe_retry_with_runtime(&quick, true));
+        let quick_hd: Result<MediaInfo> = Ok(media("1080p"));
+        assert!(!probe_retry_with_runtime(&quick_hd, true));
+
+        for cancelled in [false, true] {
+            assert_eq!(runtime_attempt_paused(cancelled, &Ok(Some(()))), cancelled);
+            assert!(runtime_attempt_paused(cancelled, &Ok(None)));
+            assert_eq!(
+                runtime_attempt_paused(cancelled, &Err(anyhow!("network failed"))),
+                cancelled
+            );
+        }
+        assert_eq!(exit_after_cancel(Some(false), true), None);
+        assert_eq!(exit_after_cancel(Some(false), false), Some(false));
+        assert_eq!(exit_after_cancel(Some(true), true), None);
+        assert_eq!(exit_after_cancel(None, false), None);
+    }
+
+    #[test]
+    fn raw_error_ignores_javascript_warnings_and_terminal_cancel_pauses() {
+        let url = "https://www.youtube.com/watch?v=M5OCLifZK1w";
+        let cookie = vec![("Cookie".to_string(), "SID=1".to_string())];
+        let unavailable = concat!(
+            "WARNING: [youtube] No supported JavaScript runtime could be found.\n",
+            "ERROR: [youtube] x: Video unavailable\n"
+        );
+        let picked = raw_last_error(unavailable).unwrap();
+        assert_eq!(picked, "[youtube] x: Video unavailable");
+        assert!(!needs_runtime_with(url, &cookie, picked, false));
+
+        let age_gate = concat!(
+            "WARNING: [youtube] No supported JavaScript runtime could be found.\n",
+            "ERROR: [youtube] x: Sign in to confirm your age\n",
+            "WARNING: trailing JavaScript runtime note\n"
+        );
+        let picked = raw_last_error(age_gate).unwrap();
+        assert_eq!(picked, "[youtube] x: Sign in to confirm your age");
+        assert!(needs_runtime_with(url, &cookie, picked, false));
+        assert_eq!(raw_last_error("WARNING: JavaScript runtime\n"), None);
+    }
+
+    fn duplicate_deno_zip_fixture() -> (PathBuf, PathBuf) {
+        fn u16le(out: &mut Vec<u8>, v: u16) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        fn u32le(out: &mut Vec<u8>, v: u32) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    let mask = 0u32.wrapping_sub(crc & 1);
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        let body = b"deno payload";
+        let name = DENO_EXE.as_bytes();
+        let mut out = Vec::new();
+        let mut offsets = Vec::new();
+        for _ in 0..2 {
+            offsets.push(out.len() as u32);
+            u32le(&mut out, 0x0403_4b50);
+            u16le(&mut out, 20);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0x21);
+            u32le(&mut out, crc32(body));
+            u32le(&mut out, body.len() as u32);
+            u32le(&mut out, body.len() as u32);
+            u16le(&mut out, name.len() as u16);
+            u16le(&mut out, 0);
+            out.extend_from_slice(name);
+            out.extend_from_slice(body);
+        }
+        let cd_offset = out.len() as u32;
+        for offset in &offsets {
+            u32le(&mut out, 0x0201_4b50);
+            u16le(&mut out, 0x0314);
+            u16le(&mut out, 20);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0x21);
+            u32le(&mut out, crc32(body));
+            u32le(&mut out, body.len() as u32);
+            u32le(&mut out, body.len() as u32);
+            u16le(&mut out, name.len() as u16);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u16le(&mut out, 0);
+            u32le(&mut out, 0o100755 << 16);
+            u32le(&mut out, *offset);
+            out.extend_from_slice(name);
+        }
+        let cd_size = out.len() as u32 - cd_offset;
+        u32le(&mut out, 0x0605_4b50);
+        u16le(&mut out, 0);
+        u16le(&mut out, 0);
+        u16le(&mut out, 2);
+        u16le(&mut out, 2);
+        u32le(&mut out, cd_size);
+        u32le(&mut out, cd_offset);
+        u16le(&mut out, 0);
+
+        let (root, zip) = deno_archive_fixture("dupzip", &[]);
+        std::fs::write(&zip, out).unwrap();
+        let archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        assert!(archive.has_duplicate_names());
+        drop(archive);
+        (root, zip)
+    }
+
+    #[test]
+    fn install_deno_archive_rejects_central_directory_duplicate_names() {
+        let (root, zip) = duplicate_deno_zip_fixture();
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep"), b"old install").unwrap();
+        assert!(install_deno_archive_with(&zip, &dir, &|_| true).is_err());
+        assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"old install");
+        assert!(!dir.join(DENO_EXE).exists());
+        assert!(!zip.exists());
+        assert!(!dir.with_extension("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_deno_archive_replaces_dir_with_executable() {
+        let (root, zip) =
+            deno_archive_fixture("ok", &[(DENO_EXE, b"#!/bin/sh\n"), ("LICENSE", b"license")]);
+        let dir = root.join("deno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stale"), b"old").unwrap();
+
+        install_deno_archive_with(&zip, &dir, &|_| true).unwrap();
+
+        let bin = dir.join(DENO_EXE);
+        assert_eq!(std::fs::read(&bin).unwrap(), b"#!/bin/sh\n");
+        assert!(std::fs::symlink_metadata(&bin).unwrap().is_file());
+        assert!(!dir.join("stale").exists());
+        assert!(!dir.with_extension("new").exists());
+        assert!(!zip.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_deno_archive_failure_keeps_existing_install_and_cleans_fresh() {
+        for (tag, entries) in [
+            ("missing", vec![("README.txt", &b"no binary"[..])]),
+            ("empty", vec![]),
+        ] {
+            let (root, zip) = deno_archive_fixture(tag, &entries);
+            let dir = root.join("deno");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("keep"), b"existing deno").unwrap();
+            let fresh = dir.with_extension("new");
+            std::fs::create_dir_all(&fresh).unwrap();
+            std::fs::write(fresh.join("leftover"), b"partial").unwrap();
+
+            assert!(install_deno_archive(&zip, &dir).is_err());
+            assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"existing deno");
+            assert!(!fresh.exists());
+
+            std::fs::write(&zip, b"not a zip archive").unwrap();
+            assert!(install_deno_archive(&zip, &dir).is_err());
+            assert_eq!(std::fs::read(dir.join("keep")).unwrap(), b"existing deno");
+            assert!(!fresh.exists());
+
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn unpack_zip_blocks_zip_slip_entries() {
+        let (root, zip) = deno_archive_fixture(
+            "slip",
+            &[("../escape", b"outside"), ("../deno-escape", b"outside")],
+        );
+        let out = root.join("out");
+        unpack_zip(&zip, &out).unwrap();
+        assert!(!root.join("escape").exists());
+        assert!(!root.join("deno-escape").exists());
+        assert!(!out.join("escape").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn spots_403_errors() {
         assert!(is_403_error("ERROR: unable to download video data: HTTP Error 403: Forbidden"));
         assert!(is_403_error("http error 403"));
@@ -4278,7 +5090,44 @@ mod tests {
             super::youtube_id("https://www.youtube.com/shorts/abcDEF12345").as_deref(),
             Some("abcDEF12345")
         );
-        assert_eq!(super::youtube_id("https://vimeo.com/123"), None);
+        assert_eq!(
+            super::youtube_id("https://www.youtube.com/live/M5OCLifZK1w?feature=share").as_deref(),
+            Some("M5OCLifZK1w")
+        );
+        assert_eq!(
+            super::youtube_id("https://www.youtube.com/embed/abcDEF12345/").as_deref(),
+            Some("abcDEF12345")
+        );
+        assert_eq!(
+            super::youtube_id("https://www.youtube.com/embed/M5OCLifZK1w?v=WRONG123456").as_deref(),
+            Some("M5OCLifZK1w")
+        );
+        assert_eq!(
+            super::youtube_id("https://www.youtube.com/live/abcDEF12345?v=WRONG123456").as_deref(),
+            Some("abcDEF12345")
+        );
+        assert_eq!(
+            super::youtube_id("https://www.youtube.com/shorts/abcDEF12345?v=WRONG123456").as_deref(),
+            Some("abcDEF12345")
+        );
+        for non_video in [
+            "https://www.youtube.com/live",
+            "https://www.youtube.com/live/",
+            "https://www.youtube.com/embed",
+            "https://www.youtube.com/embed/",
+            "https://www.youtube.com/embed/short",
+            "https://www.youtube.com/embed/M5OCLifZK1w/extra",
+            "https://www.youtube.com/embed/videoseries?list=PL1234567890",
+            "https://www.youtube.com/embed/Videoseries",
+            "https://www.youtube.com/embed/live_stream?channel=UC1234567890",
+            "https://www.youtube.com/embed/LIVE_STREAM",
+            "https://www.youtube.com/live/videoseries",
+            "https://www.youtube.com/channel/UC1234567890",
+            "https://www.youtube.com/@somecreator/live",
+            "https://vimeo.com/123",
+        ] {
+            assert_eq!(super::youtube_id(non_video), None, "{non_video}");
+        }
     }
 
     #[test]

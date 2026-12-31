@@ -255,7 +255,7 @@ Yes. Turn on **Remote control** in Settings. SwiftDL then answers aria2's API, s
 <details>
 <summary><b>Does SwiftDL collect any data?</b></summary>
 
-No. It has no accounts, analytics or telemetry. It only connects to the servers you download from, and to GitHub to check for updates and to fetch yt-dlp and ffmpeg when you first need them.
+No. It has no accounts, analytics or telemetry. It only connects to the servers you download from, and to GitHub to check for updates and to fetch yt-dlp, ffmpeg and Deno when you first need them.
 </details>
 
 <details>

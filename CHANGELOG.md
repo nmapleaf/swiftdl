@@ -13,6 +13,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Un-maximizing the main window after a restart on Windows now returns to the saved normal position instead of the default centered rect, preserves off-screen monitor bounds across background exits, and avoids overwriting normal bounds with maximized coordinates (#108).
 - On Windows 11, the main window draws a theme-matched 1px DWM border—faint grey in light mode and matching the dark outer background in dark mode—keeping native rounded corners instead of clipping them with `DWMWA_COLOR_NONE` (#112).
 - The close button on download windows turns red on hover like the main window's, queued downloads show Pause instead of an ineffective Resume in the download window, and reopened download windows refresh their taskbar progress and close cleanly if the item is removed while opening (#116).
+- Age-restricted, private, and member-only YouTube videos can use the browser's sign-in on machines without Node.js by downloading Deno on demand into the tools folder with cancellation support, safe archive verification, and automatic PATH fallback (#115).
 
 ## [0.7.0] - 2026-12-29
 
