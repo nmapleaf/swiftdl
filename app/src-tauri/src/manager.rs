@@ -169,6 +169,11 @@ pub struct AddRequest {
     pub torrent_files: Option<Vec<usize>>,
 }
 
+enum ProgressWindowPlan {
+    Reuse(String),
+    OpenNew(String),
+}
+
 struct Running {
     path: PathBuf,
     cancel: CancellationToken,
@@ -226,8 +231,38 @@ struct ActiveCountdown {
     when_done_gen: u64,
 }
 
+static TASKBAR_PROGRESS_LAST: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+
+/// Drops a window label from the taskbar progress cache so the next tick
+/// pushes its bar state even when it matches the previous value.
+fn forget_taskbar_progress(label: &str) {
+    if let Ok(mut last) = TASKBAR_PROGRESS_LAST.lock() {
+        if let Some(map) = last.as_mut() {
+            map.remove(label);
+        }
+    }
+}
+
 fn is_idle_locked(g: &Inner) -> bool {
     g.running.is_empty() && !g.items.iter().any(|i| i.status == Status::Queued)
+}
+
+/// Completes a claimed async progress-window build in manager state, called
+/// with `g` locked. Returns true when the finished window must be closed
+/// because its download was removed while the window was building.
+fn finish_open_progress_window(g: &mut Inner, id: u64, label: &str, ok: bool) -> bool {
+    g.opening_windows.remove(label);
+    if !ok {
+        if g.windows.get(&id).is_some_and(|l| l == label) {
+            g.windows.remove(&id);
+        }
+        return false;
+    }
+    if !g.items.iter().any(|i| i.id == id) {
+        g.windows.remove(&id);
+        return true;
+    }
+    false
 }
 
 /// Takes an active countdown under the `Inner` lock and restores the action
@@ -528,11 +563,17 @@ impl<R: Runtime> DownloadManager<R> {
 
     #[cfg(test)]
     fn test_manager() -> Arc<DownloadManager<tauri::test::MockRuntime>> {
-        let dir = std::env::temp_dir().join(format!(
-            "swiftdl-manager-test-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
+        // Test names contain `::` which is invalid in Windows paths.
+        let thread_name: String = std::thread::current()
+            .name()
+            .unwrap_or("test")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
+            })
+            .collect();
+        let dir = std::env::temp_dir()
+            .join(format!("swiftdl-manager-test-{}-{}", std::process::id(), thread_name));
         let app = tauri::test::mock_app();
         DownloadManager::new(app.handle().clone(), dir, std::env::temp_dir()).unwrap()
     }
@@ -1418,32 +1459,96 @@ impl<R: Runtime> DownloadManager<R> {
             .collect()
     }
 
+    /// Spawns a progress window already claimed into `g.windows` and
+    /// `opening_windows`, cleaning both up on failure.
+    fn open_claimed_progress_window(self: &Arc<Self>, id: u64, label: String, title: &str) {
+        use tauri::Manager as _;
+        let this = Arc::clone(self);
+        let label_done = label.clone();
+        if let Err(e) = crate::windows::open_with_callback(
+            &self.app,
+            &label,
+            &format!("id={id}"),
+            title,
+            move |ok| {
+                let close_window = {
+                    let mut g = this.inner.lock().unwrap();
+                    finish_open_progress_window(&mut g, id, &label_done, ok)
+                };
+                if close_window {
+                    // Close outside the inner lock.
+                    if let Some(w) = this.app.get_webview_window(&label_done) {
+                        let _ = w.close();
+                    }
+                } else if ok {
+                    // Same `dl-{id}` label may have been reused; force the next
+                    // tick to push the progress bar even if the value repeats.
+                    forget_taskbar_progress(&label_done);
+                }
+            },
+        ) {
+            let mut g = self.inner.lock().unwrap();
+            finish_open_progress_window(&mut g, id, &label, false);
+            crate::log::line(&format!("could not open the download window: {e:#}"));
+        }
+    }
+
     /// Opens (or keeps) the progress window for a single newly started
     /// download, unless the user turned that off or a batch/queue is running.
     fn open_progress_windows(self: &Arc<Self>, ids: &[u64]) {
         let to_open = self.claim_progress_windows(ids);
         for (id, label, title) in to_open {
-            let this = Arc::clone(self);
-            let label_done = label.clone();
-            if let Err(e) = crate::windows::open_with_callback(
-                &self.app,
-                &label,
-                &format!("id={id}"),
-                &title,
-                move |ok| {
-                    let mut g = this.inner.lock().unwrap();
-                    g.opening_windows.remove(&label_done);
-                    if !ok && g.windows.get(&id).is_some_and(|l| l == &label_done) {
-                        g.windows.remove(&id);
-                    }
-                },
-            ) {
-                let mut g = self.inner.lock().unwrap();
-                g.opening_windows.remove(&label);
-                if g.windows.get(&id).is_some_and(|l| l == &label) {
-                    g.windows.remove(&id);
+            self.open_claimed_progress_window(id, label, &title);
+        }
+    }
+
+    /// Claims the progress window for an explicit user request to show one,
+    /// ignoring `settings.show_progress_window`. Returns `(plan, title)`:
+    /// - `Reuse(label)` brings an existing window forward without claiming
+    ///   it into `opening_windows`;
+    /// - `OpenNew(label)` has already recorded the `dl-{id}` label in `windows`
+    ///   and `opening_windows` and must now spawn it.
+    fn claim_progress_window(&self, id: u64) -> Option<(ProgressWindowPlan, String)> {
+        use tauri::Manager as _;
+        let mut g = self.inner.lock().unwrap();
+        let title = g
+            .items
+            .iter()
+            .find(|i| i.id == id && i.status != Status::Completed)?
+            .filename
+            .clone();
+        if let Some(label) = g.windows.get(&id) {
+            if g.opening_windows.contains(label) {
+                return None;
+            }
+            if self.app.get_webview_window(label).is_some() {
+                return Some((ProgressWindowPlan::Reuse(label.clone()), title));
+            }
+        }
+        let label = format!("dl-{id}");
+        g.windows.insert(id, label.clone());
+        g.opening_windows.insert(label.clone());
+        Some((ProgressWindowPlan::OpenNew(label), title))
+    }
+
+    /// Shows or focuses a download's progress window on explicit user action.
+    pub fn show_progress_window(self: &Arc<Self>, id: u64) {
+        let Some((plan, title)) = self.claim_progress_window(id) else {
+            return;
+        };
+        match plan {
+            ProgressWindowPlan::Reuse(label) => {
+                if let Err(e) = crate::windows::open(
+                    &self.app,
+                    &label,
+                    &format!("id={id}"),
+                    &title,
+                ) {
+                    crate::log::line(&format!("could not show the download window: {e:#}"));
                 }
-                crate::log::line(&format!("could not open the download window: {e:#}"));
+            }
+            ProgressWindowPlan::OpenNew(label) => {
+                self.open_claimed_progress_window(id, label, &title);
             }
         }
     }
@@ -2236,7 +2341,6 @@ impl<R: Runtime> DownloadManager<R> {
     fn taskbar_progress(&self, items: &[Item]) {
         use tauri::Manager;
         use tauri::window::{ProgressBarState, ProgressBarStatus};
-        static LAST: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
         const NONE: u64 = u64::MAX;
         const PULSE: u64 = u64::MAX - 1;
         fn state(running: &[&Item]) -> u64 {
@@ -2262,7 +2366,7 @@ impl<R: Runtime> DownloadManager<R> {
                 wanted.push((label.clone(), state(&one)));
             }
         }
-        let mut last = LAST.lock().unwrap();
+        let mut last = TASKBAR_PROGRESS_LAST.lock().unwrap();
         let last = last.get_or_insert_with(HashMap::new);
         last.retain(|label, _| wanted.iter().any(|(l, _)| l == label));
         for (label, s) in wanted {
@@ -3310,6 +3414,215 @@ mod link_refresh_tests {
             g.windows.remove(&1);
         }
         assert_eq!(mgr.claim_progress_windows(&[2]).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manual_progress_claim_skips_missing_and_opening_and_ignores_setting() {
+        use super::{AddRequest, ProgressWindowPlan};
+        let mgr = super::DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.clone();
+        mgr.inner.lock().unwrap().settings.show_progress_window = false;
+
+        assert!(mgr.claim_progress_window(999).is_none());
+        mgr.show_progress_window(999);
+        assert!(mgr.inner.lock().unwrap().windows.is_empty());
+
+        let id = mgr.add(AddRequest {
+            url: "https://example.invalid/a.bin".into(),
+            filename: "a.bin".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+        // Explicit request bypasses show_progress_window = false.
+        match mgr.claim_progress_window(id) {
+            Some((ProgressWindowPlan::OpenNew(label), _)) => assert_eq!(label, format!("dl-{id}")),
+            _ => panic!("expected a fresh dl- window claim"),
+        }
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert_eq!(g.windows.get(&id).map(String::as_str), Some(format!("dl-{id}").as_str()));
+            assert!(g.opening_windows.contains(&format!("dl-{id}")));
+        }
+        // Still opening asynchronously: neither claim nor public entry opens a second one.
+        assert!(mgr.claim_progress_window(id).is_none());
+        mgr.show_progress_window(id);
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert_eq!(g.windows.len(), 1);
+            assert!(g.opening_windows.contains(&format!("dl-{id}")));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manual_progress_claim_reuses_open_window_and_reclaims_closed_one() {
+        use super::{AddRequest, ProgressWindowPlan};
+        use tauri::Manager as _;
+        let mgr = super::DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.clone();
+        mgr.inner.lock().unwrap().settings.show_progress_window = false;
+        let id = mgr.add(AddRequest {
+            url: "https://example.invalid/b.bin".into(),
+            filename: "b.bin".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+
+        // Reuses an existing "New download" window label instead of opening dl-{id}.
+        let token_label = format!("new-{id}");
+        let win = tauri::WebviewWindowBuilder::new(
+            &mgr.app,
+            &token_label,
+            tauri::WebviewUrl::App("download.html".into()),
+        )
+        .build()
+        .unwrap();
+        mgr.inner.lock().unwrap().windows.insert(id, token_label.clone());
+        match mgr.claim_progress_window(id) {
+            Some((ProgressWindowPlan::Reuse(label), _)) => assert_eq!(label, token_label),
+            _ => panic!("expected reuse of the open window"),
+        }
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert_eq!(g.windows.get(&id).map(String::as_str), Some(token_label.as_str()));
+            assert!(!g.opening_windows.contains(&token_label));
+        }
+
+        // When the recorded window label no longer belongs to a live window
+        // (the old window was closed), a fresh dl-{id} window is claimed.
+        let closed_label = format!("new-closed-{id}");
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.windows.insert(id, closed_label);
+        }
+        assert!(mgr.app.get_webview_window(&format!("new-closed-{id}")).is_none());
+        drop(win);
+        match mgr.claim_progress_window(id) {
+            Some((ProgressWindowPlan::OpenNew(label), _)) => assert_eq!(label, format!("dl-{id}")),
+            _ => panic!("expected reclaim after the old window closed"),
+        }
+        {
+            let g = mgr.inner.lock().unwrap();
+            assert_eq!(g.windows.get(&id).map(String::as_str), Some(format!("dl-{id}").as_str()));
+            assert!(g.opening_windows.contains(&format!("dl-{id}")));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn progress_window_build_completion_cleans_removed_task_and_keeps_existing() {
+        use super::{finish_open_progress_window, AddRequest};
+        let mgr = super::DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.clone();
+        let id = mgr.add(AddRequest {
+            url: "https://example.invalid/c.bin".into(),
+            filename: "c.bin".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+        let label = format!("dl-{id}");
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.windows.insert(id, label.clone());
+            g.opening_windows.insert(label.clone());
+            // Task still exists: build completion keeps the mapping.
+            assert!(!finish_open_progress_window(&mut g, id, &label, true));
+            assert_eq!(g.windows.get(&id).map(String::as_str), Some(label.as_str()));
+            assert!(!g.opening_windows.contains(&label));
+
+            // Simulate a second build starting, then task removed mid-build.
+            g.opening_windows.insert(label.clone());
+        }
+        mgr.remove(&[id], false);
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            assert!(!g.items.iter().any(|i| i.id == id));
+            assert!(finish_open_progress_window(&mut g, id, &label, true));
+            assert!(!g.windows.contains_key(&id));
+            assert!(!g.opening_windows.contains(&label));
+
+            // Failed build for a present task only clears its own claim.
+            let id2 = id + 1;
+            g.windows.insert(id2, label.clone());
+            g.opening_windows.insert(label.clone());
+            assert!(!finish_open_progress_window(&mut g, id2, &label, false));
+            assert!(!g.windows.contains_key(&id2));
+            assert!(!g.opening_windows.contains(&label));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forget_taskbar_progress_removes_only_the_requested_label() {
+        let unique = format!("dl-test-forget-{}", std::process::id());
+        {
+            let mut last = super::TASKBAR_PROGRESS_LAST.lock().unwrap();
+            let map = last.get_or_insert_with(std::collections::HashMap::new);
+            map.insert(unique.clone(), 40);
+        }
+        super::forget_taskbar_progress(&unique);
+        {
+            let last = super::TASKBAR_PROGRESS_LAST.lock().unwrap();
+            assert!(!last.as_ref().unwrap().contains_key(&unique));
+        }
+        // Clearing an absent label (or None cache) is a no-op and never panics.
+        super::forget_taskbar_progress(&unique);
+        let mut guard = super::TASKBAR_PROGRESS_LAST.lock().unwrap();
+        let had_other = guard.as_ref().is_some_and(|m| m.contains_key(&unique));
+        assert!(!had_other);
+        *guard = None;
+        drop(guard);
+        super::forget_taskbar_progress(&unique);
+    }
+
+    #[test]
+    fn manual_progress_claim_rejects_completed_downloads() {
+        use super::AddRequest;
+        let mgr = super::DownloadManager::<tauri::test::MockRuntime>::test_manager();
+        let dir = mgr.data_dir.clone();
+        let id = mgr.add(AddRequest {
+            url: "https://example.invalid/done.bin".into(),
+            filename: "done.bin".into(),
+            dir: dir.clone(),
+            headers: vec![],
+            start: false,
+            window: None,
+            format: None,
+            size: None,
+            torrent_files: None,
+            checksum: None,
+            mirrors: vec![],
+        });
+        {
+            let mut g = mgr.inner.lock().unwrap();
+            g.items.iter_mut().find(|i| i.id == id).unwrap().status = super::Status::Completed;
+        }
+        assert!(mgr.claim_progress_window(id).is_none());
+        mgr.show_progress_window(id);
+        assert!(mgr.inner.lock().unwrap().windows.is_empty());
+        assert!(mgr.inner.lock().unwrap().opening_windows.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

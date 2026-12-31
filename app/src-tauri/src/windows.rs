@@ -8,42 +8,56 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-/// Frameless windows on Windows 11 get a 1px light border from the system,
-/// which looks like a white frame in dark mode. Ask for no border and
-/// rounded corners; the shadow stays.
+const LIGHT_BORDER: (u8, u8, u8) = (207, 207, 212);
+/// Matches dark mode's outer `body` background (`--bg: #090a0c`) so the 1px
+/// border blends into the page instead of drawing a mismatched gray line.
+const DARK_BORDER: (u8, u8, u8) = (9, 10, 12);
+
+/// Win32 COLORREF (`0x00bbggrr`) for the theme's border color.
+fn border_color_ref(light: bool) -> u32 {
+    let (r, g, b) = if light { LIGHT_BORDER } else { DARK_BORDER };
+    u32::from_le_bytes([r, g, b, 0])
+}
+
+#[cfg(windows)]
+fn set_dwm(window: &WebviewWindow, attr: u32, value: u32) {
+    use std::ffi::c_void;
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            attr: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> i32;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            DwmSetWindowAttribute(hwnd.0, attr, (&value as *const u32).cast(), 4);
+        }
+    }
+}
+
+/// Colors the 1px border DWM draws around a frameless window on Windows 11.
+pub fn set_border(window: &WebviewWindow, light: bool) {
+    #[cfg(windows)]
+    {
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        set_dwm(window, DWMWA_BORDER_COLOR, border_color_ref(light));
+    }
+    #[cfg(not(windows))]
+    let _ = (window, border_color_ref(light));
+}
+
+/// Frameless windows on Windows 11 get rounded corners and a 1px DWM border
+/// colored to match the initial dark theme; the UI updates it on theme change.
 pub fn polish(window: &WebviewWindow) {
     #[cfg(windows)]
     {
-        use std::ffi::c_void;
-        #[link(name = "dwmapi")]
-        unsafe extern "system" {
-            fn DwmSetWindowAttribute(
-                hwnd: *mut c_void,
-                attr: u32,
-                value: *const c_void,
-                size: u32,
-            ) -> i32;
-        }
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-        const DWMWA_BORDER_COLOR: u32 = 34;
         const DWMWCP_ROUND: u32 = 2;
-        const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                DwmSetWindowAttribute(
-                    hwnd.0,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    (&DWMWCP_ROUND as *const u32).cast(),
-                    4,
-                );
-                DwmSetWindowAttribute(
-                    hwnd.0,
-                    DWMWA_BORDER_COLOR,
-                    (&DWMWA_COLOR_NONE as *const u32).cast(),
-                    4,
-                );
-            }
-        }
+        set_dwm(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        set_border(window, false);
     }
     #[cfg(not(windows))]
     let _ = window;
@@ -450,6 +464,8 @@ struct MainWindowSample {
 /// edge cases are unit-tested without a window or filesystem.
 struct MainWindowTracker {
     restored: bool,
+    observed: bool,
+    pending_maximize: bool,
     awaiting_maximize: Option<Instant>,
     normal: Option<(i32, i32, u32, u32)>,
     prev_normal: Option<(i32, i32, u32, u32)>,
@@ -461,6 +477,8 @@ impl MainWindowTracker {
     const fn new() -> Self {
         Self {
             restored: false,
+            observed: false,
+            pending_maximize: false,
             awaiting_maximize: None,
             normal: None,
             prev_normal: None,
@@ -473,9 +491,11 @@ impl MainWindowTracker {
         &mut self,
         restored_normal: Option<(i32, i32, u32, u32)>,
         maximized: bool,
+        defer_maximize: bool,
         now: Instant,
     ) {
         self.restored = true;
+        self.observed = false;
         self.prev_normal = None;
         // Disk still holds the file's values; only an actual write records
         // `last_written`, so clamped/restored-in-memory state is never marked
@@ -483,11 +503,25 @@ impl MainWindowTracker {
         self.last_written = None;
         self.normal = restored_normal.filter(|r| r.2 > 0 && r.3 > 0);
         self.maximized = maximized;
-        self.awaiting_maximize = maximized.then_some(now);
+        // Only Windows defers maximize until after the window is shown; the
+        // 2000ms guard window starts when maximize is actually triggered.
+        self.pending_maximize = maximized && defer_maximize;
+        self.awaiting_maximize = (maximized && !defer_maximize).then_some(now);
+    }
+
+    /// Consumes a deferred maximize once the window is visible, returning
+    /// whether the caller should now call `maximize()`.
+    fn take_pending_maximize(&mut self, visible: bool, now: Instant) -> bool {
+        if !self.pending_maximize || !visible {
+            return false;
+        }
+        self.pending_maximize = false;
+        self.awaiting_maximize = Some(now);
+        true
     }
 
     fn observe(&mut self, sample: MainWindowSample, now: Instant) {
-        if !self.restored || sample.minimized || !sample.visible {
+        if !self.restored || sample.minimized || !sample.visible || self.pending_maximize {
             return;
         }
         if let Some(since) = self.awaiting_maximize {
@@ -500,6 +534,7 @@ impl MainWindowTracker {
                 return;
             }
         }
+        self.observed = true;
 
         if sample.maximized {
             if !self.maximized {
@@ -546,6 +581,11 @@ impl MainWindowTracker {
     }
 
     fn should_write(&self, state: MainWindowState, force: bool, now: Instant) -> bool {
+        // Never overwrite disk with pre-restore/placeholder state before a
+        // real visible window has been observed and deferred maximize ran.
+        if !self.observed || self.pending_maximize {
+            return false;
+        }
         let Some((last, at)) = self.last_written else {
             return true;
         };
@@ -610,21 +650,81 @@ fn save_main_state<R: tauri::Runtime>(app: &AppHandle<R>, state: &MainWindowStat
     })
 }
 
+fn place_main_at<R: tauri::Runtime>(w: &WebviewWindow<R>, x: i32, y: i32) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetWindowPos(
+                hwnd: *mut c_void,
+                insert_after: *mut c_void,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                flags: u32,
+            ) -> i32;
+        }
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOZORDER: u32 = 0x0004;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        let placed = w.hwnd().is_ok_and(|hwnd| unsafe {
+            SetWindowPos(
+                hwnd.0,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) != 0
+        });
+        if placed {
+            return;
+        }
+    }
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+/// Normal-bounds seed kept in memory for maximized saves. When `rect` is None
+/// (saved monitor unplugged), valid historical bounds still seed the tracker
+/// so a maximized session never persists (0, 0, 0, 0) over them.
+fn normal_seed(
+    state: &MainWindowState,
+    rect: Option<(i32, i32, u32, u32)>,
+) -> Option<(i32, i32, u32, u32)> {
+    if rect.is_some() {
+        return rect;
+    }
+    (state.width > 0
+        && state.height > 0
+        && state.width <= MAX_MAIN_SIZE
+        && state.height <= MAX_MAIN_SIZE)
+        .then_some((state.x, state.y, state.width, state.height))
+}
+
 /// Restores the main window's saved geometry and maximized state in `setup`,
 /// before the window is shown. Marks the tracker restored on every exit path.
 pub fn restore_main(app: &AppHandle) {
     struct RestoreGuard {
         normal: Option<(i32, i32, u32, u32)>,
         maximized: bool,
+        defer_maximize: bool,
     }
     impl Drop for RestoreGuard {
         fn drop(&mut self) {
             if let Ok(mut tracker) = MAIN_TRACKER.lock() {
-                tracker.finish_restore(self.normal, self.maximized, Instant::now());
+                tracker.finish_restore(
+                    self.normal,
+                    self.maximized,
+                    self.defer_maximize,
+                    Instant::now(),
+                );
             }
         }
     }
-    let mut guard = RestoreGuard { normal: None, maximized: false };
+    let mut guard = RestoreGuard { normal: None, maximized: false, defer_maximize: false };
 
     let Some(w) = app.get_webview_window("main") else {
         return;
@@ -651,14 +751,61 @@ pub fn restore_main(app: &AppHandle) {
     if let Some((x, y, width, height)) = rect {
         // Move to the target monitor first so Windows' WM_DPICHANGED scale
         // change does not rescale an already-applied physical size.
-        let _ = w.set_position(PhysicalPosition::new(x, y));
+        place_main_at(&w, x, y);
         let _ = w.set_size(PhysicalSize::new(width, height));
     }
+    // Only Windows needs deferring because maximizing a hidden window is
+    // unreliable there; elsewhere keep maximizing before the first show.
+    // `pending_maximize` does not depend on `rect`, which is None when the
+    // monitor that held the saved rect is unplugged.
+    #[cfg(windows)]
+    let defer_maximize = state.maximized;
+    #[cfg(not(windows))]
+    let defer_maximize = false;
+    #[cfg(not(windows))]
     if state.maximized {
         let _ = w.maximize();
     }
-    guard.normal = rect;
+    guard.normal = normal_seed(&state, rect);
     guard.maximized = state.maximized;
+    guard.defer_maximize = defer_maximize;
+}
+
+/// Triggers a deferred maximize from `restore_main` after the main window is
+/// visible. Keeps `pending_maximize` intact if the window is still hidden.
+pub fn maximize_main_if_pending<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = w.is_visible().unwrap_or(false);
+    let should_maximize = match MAIN_TRACKER.lock() {
+        Ok(mut tracker) => tracker.take_pending_maximize(visible, Instant::now()),
+        Err(_) => false,
+    };
+    if should_maximize {
+        // Call outside MAIN_TRACKER: maximize can synchronously emit Resized,
+        // whose handler re-acquires MAIN_TRACKER.
+        let _ = w.maximize();
+    }
+}
+
+fn main_is_maximized<R: tauri::Runtime>(w: &WebviewWindow<R>) -> bool {
+    if w.is_maximized().unwrap_or(false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
+        }
+        if let Ok(hwnd) = w.hwnd() {
+            if unsafe { IsZoomed(hwnd.0) } != 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Records the main window's latest state on every event (even when disk
@@ -669,9 +816,22 @@ pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>, force: bool) {
     let Some(w) = app.get_webview_window("main") else {
         return;
     };
+    // Safety net if `maximize_main_if_pending` saw `is_visible() == false`
+    // right after an async `show()` (e.g. GTK): consume once we see it visible
+    // and maximize outside MAIN_TRACKER. Awaiting_maximize keeps the
+    // transitional size from overwriting `normal`.
+    if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+        let should_maximize = match MAIN_TRACKER.lock() {
+            Ok(mut tracker) => tracker.take_pending_maximize(true, Instant::now()),
+            Err(_) => false,
+        };
+        if should_maximize {
+            let _ = w.maximize();
+        }
+    }
     let minimized = w.is_minimized().unwrap_or(false);
     let visible = w.is_visible().unwrap_or(false);
-    let is_maximized = w.is_maximized().unwrap_or(false);
+    let is_maximized = main_is_maximized(&w);
     let rect = if !minimized && visible && !is_maximized {
         match (w.outer_position(), w.inner_size()) {
             (Ok(pos), Ok(size)) if size.width > 0 && size.height > 0 => {
@@ -715,8 +875,9 @@ pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        fit_geometry, grow_down, is_download_card, page_scale, resize_around_middle, restored_rect,
-        widen_around_middle, write_main_state, MainWindowSample, MainWindowState, MainWindowTracker,
+        border_color_ref, fit_geometry, grow_down, is_download_card, normal_seed, page_scale,
+        resize_around_middle,
+        restored_rect, widen_around_middle, write_main_state, MainWindowSample, MainWindowState, MainWindowTracker,
         MonitorArea, MAX_MAIN_SIZE, MIN_MAIN_HEIGHT, MIN_MAIN_WIDTH,
     };
 
@@ -993,7 +1154,7 @@ mod tests {
         tracker.observe(normal_sample(100, 100, 820, 520), t0);
         assert_eq!(tracker.candidate(), None, "saves before restore are ignored");
 
-        tracker.finish_restore(None, false, t0);
+        tracker.finish_restore(None, false, false, t0);
         tracker.observe(normal_sample(100, 100, 820, 520), t0);
         let first = tracker.candidate().unwrap();
         assert!(tracker.should_write(first, false, t0));
@@ -1011,7 +1172,7 @@ mod tests {
     fn tracker_drag_then_maximize_during_throttle_writes_the_dragged_bounds() {
         let mut tracker = MainWindowTracker::new();
         let t0 = Instant::now();
-        tracker.finish_restore(None, false, t0);
+        tracker.finish_restore(None, false, false, t0);
         tracker.observe(normal_sample(100, 100, 820, 520), t0);
         let initial = tracker.candidate().unwrap();
         tracker.record_written(initial, t0);
@@ -1034,7 +1195,7 @@ mod tests {
         for minimize in [true, false] {
             let mut tracker = MainWindowTracker::new();
             let t0 = Instant::now();
-            tracker.finish_restore(None, false, t0);
+            tracker.finish_restore(None, false, false, t0);
             tracker.observe(normal_sample(100, 100, 820, 520), t0);
             let initial = tracker.candidate().unwrap();
             tracker.record_written(initial, t0);
@@ -1059,10 +1220,173 @@ mod tests {
     }
 
     #[test]
+    fn border_color_ref_encodes_theme_colors_and_never_uses_color_none() {
+        assert_eq!(border_color_ref(true), u32::from_le_bytes([207, 207, 212, 0]));
+        assert_eq!(border_color_ref(false), u32::from_le_bytes([9, 10, 12, 0]));
+        assert_ne!(border_color_ref(true), 0xFFFF_FFFE);
+        assert_ne!(border_color_ref(false), 0xFFFF_FFFE);
+    }
+
+    #[test]
+    fn tracker_pending_maximize_ignores_normal_events_before_consumption() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        let normal = Some((120, 80, 900, 600));
+        tracker.finish_restore(normal, true, true, t0);
+        assert!(tracker.pending_maximize);
+        assert_eq!(tracker.awaiting_maximize, None);
+
+        tracker.observe(normal_sample(30, 40, 1120, 700), t0 + Duration::from_millis(50));
+        assert_eq!(tracker.normal, normal);
+        assert!(tracker.maximized);
+        assert!(!tracker.observed);
+        let saved = tracker.candidate().unwrap();
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (120, 80, 900, 600));
+        assert!(saved.maximized, "candidate keeps saved maximized state");
+        assert!(!tracker.should_write(saved, true, t0 + Duration::from_millis(50)));
+
+        // Off-screen rect rejected (monitor unplugged) still defers maximize.
+        let mut off_screen = MainWindowTracker::new();
+        off_screen.finish_restore(None, true, true, t0);
+        assert!(!off_screen.should_write(MainWindowState::default(), true, t0));
+        off_screen.observe(normal_sample(0, 0, 800, 600), t0 + Duration::from_millis(50));
+        assert_eq!(off_screen.normal, None);
+        assert!(off_screen.maximized && off_screen.pending_maximize);
+        assert!(off_screen.candidate().unwrap().maximized);
+        assert!(!off_screen.should_write(off_screen.candidate().unwrap(), true, t0));
+    }
+
+    #[test]
+    fn tracker_pending_maximize_consumes_once_when_visible() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((120, 80, 900, 600)), true, true, t0);
+
+        assert!(!tracker.take_pending_maximize(false, t0 + Duration::from_millis(10)));
+        assert!(tracker.pending_maximize);
+        assert_eq!(tracker.awaiting_maximize, None);
+
+        let shown_at = t0 + Duration::from_millis(500);
+        assert!(tracker.take_pending_maximize(true, shown_at));
+        assert!(!tracker.pending_maximize);
+        assert_eq!(tracker.awaiting_maximize, Some(shown_at));
+        assert!(!tracker.take_pending_maximize(true, shown_at + Duration::from_millis(20)));
+        assert_eq!(tracker.awaiting_maximize, Some(shown_at));
+
+        // The 2s transitional guard starts at consumption, not restore time.
+        tracker.observe(normal_sample(30, 40, 1000, 700), shown_at + Duration::from_millis(1999));
+        assert_eq!(tracker.normal, Some((120, 80, 900, 600)));
+        assert!(tracker.maximized);
+        assert!(!tracker.observed);
+        tracker.observe(maximized_sample(), shown_at + Duration::from_millis(2100));
+        assert_eq!(tracker.awaiting_maximize, None);
+        assert!(tracker.observed);
+    }
+
+    #[test]
+    fn restore_without_deferred_maximize_enters_awaiting_immediately() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((120, 80, 900, 600)), true, false, t0);
+        assert!(!tracker.pending_maximize);
+        assert_eq!(tracker.awaiting_maximize, Some(t0));
+        assert!(tracker.maximized);
+
+        tracker.observe(normal_sample(30, 40, 1120, 700), t0 + Duration::from_millis(50));
+        assert_eq!(tracker.normal, Some((120, 80, 900, 600)));
+        assert!(!tracker.observed, "dropped transitional events are not observations");
+        assert!(!tracker.should_write(tracker.candidate().unwrap(), true, t0 + Duration::from_millis(50)));
+        tracker.observe(maximized_sample(), t0 + Duration::from_millis(100));
+        assert!(tracker.observed);
+        assert_eq!(tracker.awaiting_maximize, None);
+        assert_eq!(tracker.normal, Some((120, 80, 900, 600)));
+        assert!(tracker.maximized);
+        assert!(tracker.should_write(tracker.candidate().unwrap(), true, t0 + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn unplugged_monitor_maximized_restore_keeps_historical_normal_bounds() {
+        // Historical rect sits on an unplugged 3000px monitor: restored_rect
+        // rejects it, but normal_seed retains it for maximized state.
+        let state = MainWindowState { x: 3000, y: 80, width: 860, height: 560, maximized: true };
+        let rect = restored_rect(&state, &[mon(0, 0, 1920, 1040, 1.0)], 1.0);
+        assert_eq!(rect, None);
+        let seed = normal_seed(&state, rect);
+        assert_eq!(seed, Some((3000, 80, 860, 560)));
+        // Invalid sizes never seed normal.
+        let zero_size = MainWindowState { width: 0, ..state };
+        assert_eq!(normal_seed(&zero_size, None), None);
+
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(seed, true, true, t0);
+        assert!(tracker.take_pending_maximize(true, t0));
+
+        // Transitional normal events are dropped before `observed` flips true.
+        tracker.observe(normal_sample(50, 60, 1280, 720), t0 + Duration::from_millis(50));
+        assert!(!tracker.observed);
+        assert_eq!(tracker.normal, seed);
+        assert!(!tracker.should_write(tracker.candidate().unwrap(), true, t0 + Duration::from_millis(50)));
+
+        // Once maximized lands, saved maximized state keeps historical coords.
+        tracker.observe(maximized_sample(), t0 + Duration::from_millis(100));
+        assert!(tracker.observed);
+        let saved = tracker.candidate().unwrap();
+        assert_eq!((saved.x, saved.y, saved.width, saved.height), (3000, 80, 860, 560));
+        assert!(saved.maximized);
+        assert!(tracker.should_write(saved, true, t0 + Duration::from_millis(100)));
+
+        // User unmaximizes on the current monitor: real rect replaces the seed.
+        tracker.observe(normal_sample(60, 70, 900, 600), t0 + Duration::from_secs(5));
+        let after_unmaximize = tracker.candidate().unwrap();
+        assert_eq!((after_unmaximize.x, after_unmaximize.y, after_unmaximize.width, after_unmaximize.height), (60, 70, 900, 600));
+        assert!(!after_unmaximize.maximized);
+    }
+
+    #[test]
+    fn off_screen_maximized_background_quit_without_show_never_overwrites_disk() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        // restored_rect returned None (monitor unplugged), maximized = true.
+        tracker.finish_restore(None, true, true, t0);
+        let candidate = tracker.candidate().unwrap();
+        assert_eq!((candidate.x, candidate.y, candidate.width, candidate.height), (0, 0, 0, 0));
+        assert!(candidate.maximized);
+        assert!(!tracker.should_write(candidate, true, t0));
+
+        // Still hidden background events do not count as a window observation.
+        tracker.observe(MainWindowSample {
+            minimized: false,
+            visible: false,
+            maximized: false,
+            rect: None,
+            work_area: None,
+        }, t0 + Duration::from_millis(100));
+        assert!(!tracker.observed);
+        assert!(!tracker.should_write(candidate, true, t0 + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn tracker_keeps_normal_while_maximized_and_updates_after_unmaximize() {
+        let mut tracker = MainWindowTracker::new();
+        let t0 = Instant::now();
+        tracker.finish_restore(Some((100, 100, 900, 600)), false, false, t0);
+
+        tracker.observe(maximized_sample(), t0 + Duration::from_millis(10));
+        assert_eq!(tracker.normal, Some((100, 100, 900, 600)));
+        assert!(tracker.maximized);
+
+        tracker.observe(normal_sample(140, 120, 920, 620), t0 + Duration::from_millis(20));
+        assert_eq!(tracker.normal, Some((140, 120, 920, 620)));
+        assert!(!tracker.maximized);
+    }
+
+    #[test]
     fn tracker_restore_maximized_ignores_transitional_normal_events() {
         let mut tracker = MainWindowTracker::new();
         let t0 = Instant::now();
-        tracker.finish_restore(Some((-220, 40, 900, 600)), true, t0);
+        tracker.finish_restore(Some((-220, 40, 900, 600)), true, true, t0);
+        assert!(tracker.take_pending_maximize(true, t0));
         assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
         assert!(tracker.maximized);
         assert_eq!(tracker.last_written, None);
@@ -1082,10 +1406,12 @@ mod tests {
         // width/height 0 with maximized=true.
         let mut first = MainWindowTracker::new();
         let t0 = Instant::now();
-        first.finish_restore(None, true, t0);
+        first.finish_restore(None, true, true, t0);
+        assert!(first.take_pending_maximize(true, t0));
+        first.observe(maximized_sample(), t0 + Duration::from_millis(20));
         let saved = first.candidate().unwrap();
         assert!(saved.maximized && saved.width == 0 && saved.height == 0);
-        assert!(first.should_write(saved, true, t0));
+        assert!(first.should_write(saved, true, t0 + Duration::from_millis(20)));
         first.record_written(saved, t0);
         let on_disk = serde_json::to_string(&saved).unwrap();
 
@@ -1096,8 +1422,11 @@ mod tests {
         assert_eq!(restored_normal, None);
         let mut second = MainWindowTracker::new();
         let t1 = t0 + Duration::from_secs(10);
-        second.finish_restore(restored_normal, loaded.maximized, t1);
+        second.finish_restore(restored_normal, loaded.maximized, true, t1);
         assert!(second.maximized);
+        assert!(second.pending_maximize);
+        assert_eq!(second.awaiting_maximize, None);
+        assert!(second.take_pending_maximize(true, t1));
         assert_eq!(second.awaiting_maximize, Some(t1));
 
         second.observe(normal_sample(40, 60, 860, 560), t1 + Duration::from_millis(50));
@@ -1114,7 +1443,8 @@ mod tests {
     fn tracker_awaiting_maximize_times_out_after_two_seconds() {
         let mut tracker = MainWindowTracker::new();
         let t0 = Instant::now();
-        tracker.finish_restore(Some((-220, 40, 900, 600)), true, t0);
+        tracker.finish_restore(Some((-220, 40, 900, 600)), true, true, t0);
+        assert!(tracker.take_pending_maximize(true, t0));
 
         tracker.observe(normal_sample(30, 50, 1000, 700), t0 + Duration::from_millis(1999));
         assert_eq!(tracker.normal, Some((-220, 40, 900, 600)));
@@ -1131,7 +1461,7 @@ mod tests {
         for delta_ms in [10u64, 50, 79] {
             let mut tracker = MainWindowTracker::new();
             let t0 = Instant::now();
-            tracker.finish_restore(Some((100, 100, 860, 560)), false, t0);
+            tracker.finish_restore(Some((100, 100, 860, 560)), false, false, t0);
             tracker.observe(normal_sample(250, 180, 860, 560), t0);
             let at = t0 + Duration::from_millis(delta_ms);
             tracker.observe(maximized_sample(), at);
@@ -1147,7 +1477,7 @@ mod tests {
     fn tracker_rolls_back_only_work_area_covering_transition_geometry() {
         let mut tracker = MainWindowTracker::new();
         let t0 = Instant::now();
-        tracker.finish_restore(Some((100, 100, 860, 560)), false, t0);
+        tracker.finish_restore(Some((100, 100, 860, 560)), false, false, t0);
 
         // Transitional size covers the whole work area, unlike prev_normal.
         tracker.observe(normal_sample(0, 0, 1920, 1040), t0 + Duration::from_millis(5));
@@ -1156,7 +1486,7 @@ mod tests {
 
         // Width alone covering work_area is not enough.
         let mut partial = MainWindowTracker::new();
-        partial.finish_restore(Some((100, 100, 860, 560)), false, t0);
+        partial.finish_restore(Some((100, 100, 860, 560)), false, false, t0);
         partial.observe(normal_sample(0, 0, 1920, 900), t0 + Duration::from_millis(5));
         partial.observe(maximized_sample(), t0 + Duration::from_millis(7));
         assert_eq!(partial.normal, Some((0, 0, 1920, 900)));

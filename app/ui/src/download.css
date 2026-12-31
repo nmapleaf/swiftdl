@@ -18,6 +18,7 @@ body.dlw { overflow: hidden; --win-edge: rgba(0, 0, 0, .1); }
 .w-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-btn { width: 28px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--faint); }
 .w-btn:hover { background: var(--btn-hover); color: var(--text); }
+.w-btn.close:hover { background: #e5484d; color: #fff; }
 .w-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; }
 
 #view { min-height: 0; max-height: calc(100dvh - 68px); overflow-y: auto; padding: 2px 22px 20px; }

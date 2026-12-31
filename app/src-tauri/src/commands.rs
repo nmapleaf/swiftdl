@@ -170,6 +170,11 @@ pub fn open_file(m: Mgr, id: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn show_download_window(m: Mgr, id: u64) {
+    m.show_progress_window(id);
+}
+
+#[tauri::command]
 pub fn open_folder(m: Mgr, id: u64) -> Result<(), String> {
     let item = m.item(id).ok_or("not found")?;
     let target = if item.path.exists() { item.path.clone() } else { swiftdl_engine::part_path(&item.path) };
@@ -196,6 +201,14 @@ pub fn cancel_power(m: Mgr, id: Option<u64>) -> bool {
 #[tauri::command]
 pub fn set_zoom(m: Mgr, percent: u32) {
     crate::main_zoom(m.app_handle(), percent);
+}
+
+#[tauri::command]
+pub fn set_window_border(app: tauri::AppHandle, light: bool) {
+    use tauri::Manager as _;
+    if let Some(w) = app.get_webview_window("main") {
+        crate::windows::set_border(&w, light);
+    }
 }
 
 /// The phone pairing link and QR code, as things stand.

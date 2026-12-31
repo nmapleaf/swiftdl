@@ -192,6 +192,7 @@ declare global { interface Window { __video?: unknown } }
       return true;
     },
     set_zoom: ({ percent }) => { document.documentElement.style.zoom = String(percent / 100); },
+    set_window_border: () => {},
     phone_link: () => (settings.apiEnabled && settings.apiLan ? phoneReady() : { state: "off", url: null, qr: null }),
     connect_phone: () => { Object.assign(settings, { apiEnabled: true, apiLan: true, apiSecret: settings.apiSecret || "0123456789abcdef0123456789abcdef" }); return phoneReady(); },
     restart_app: () => location.reload(),
@@ -201,6 +202,7 @@ declare global { interface Window { __video?: unknown } }
     },
     pick_folder: () => "C:\\Users\\you\\Desktop",
     open_file: () => {}, open_folder: () => {}, open_url: () => {}, open_extension_folder: () => {},
+    show_download_window: () => {},
     extension_dir: () => "C:\\Users\\you\\AppData\\Local\\SwiftDL\\extension",
     default_dir: ({ filename }) => dirFor(catFor(filename)),
     // ?noext previews the not-connected case.

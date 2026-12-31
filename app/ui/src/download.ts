@@ -491,20 +491,31 @@ async function torrentView(token: number, inc: Incoming, settings: Settings, hea
 }
 
 // ---------- progress / complete ----------
-let current: Item | null = null, details = false, armedTimer = 0, unlisten: (() => void) | null = null;
+let current: Item | null = null, details = false, armedTimer = 0, unlisten: (() => void) | null = null, progressSeq = 0;
 async function progressView(id: number) {
+  const seq = ++progressSeq;
+  unlisten?.();
+  unlisten = null;
   await ready;
+  if (seq !== progressSeq) return;
   confirmationError = "";
   activeWindow = "progress";
-  current = await invoke("get_item", { id });
-  render();
-  unlisten?.();
-  unlisten = await listen("downloads", (e) => {
+  let fromEvent = false;
+  const stop = await listen("downloads", (e) => {
+    if (seq !== progressSeq) return;
+    fromEvent = true;
     const it = e.payload.find((i) => i.id === id);
     if (!it) { $("w-close").click(); return; }
     current = it;
     render();
   });
+  if (seq !== progressSeq) { stop(); return; }
+  unlisten = stop;
+  const initial = await invoke("get_item", { id });
+  if (seq !== progressSeq || fromEvent) return;
+  if (!initial) { $("w-close").click(); return; }
+  current = initial;
+  render();
 }
 
 let layout = "";
@@ -522,15 +533,19 @@ function render() {
   const torrent = Array.isArray(it.torrentFiles);
   const media = !!it.format || torrent;
   const showDetails = details && !media && (state === "run" || state === "paused");
-  const key = `${language}:${state}:${showDetails}`;
+  // Queued items keep the paused (waiting, amber bar) layout except for the
+  // footer buttons: like the main window, they can be paused, not resumed.
+  const buttonLayout = it.status === "queued" ? "queued" : state;
+  const key = `${language}:${buttonLayout}:${showDetails}`;
   if (layout !== key) {
     layout = key;
     const buttons = {
       run: `<button class="btn" data-a="cancel">${esc(t("action.cancel"))}</button><button class="btn" data-a="pause">${esc(t("action.pause"))}</button>`,
+      queued: `<button class="btn" data-a="cancel">${esc(t("action.cancel"))}</button><button class="btn" data-a="pause">${esc(t("action.pause"))}</button>`,
       paused: `<button class="btn" data-a="cancel">${esc(t("action.cancel"))}</button><button class="btn primary" data-a="resume">${esc(t("action.resume"))}</button>`,
       done: `<button class="btn" data-a="folder">${esc(t("action.showFolder"))}</button><button class="btn" data-a="close">${esc(t("action.close"))}</button><button class="btn primary" data-a="open">${esc(t("action.open"))}</button>`,
       error: `<button class="btn" data-a="close">${esc(t("action.close"))}</button><button class="btn primary" data-a="resume">${esc(t("action.retry"))}</button>`,
-    }[state];
+    }[buttonLayout];
     view.innerHTML = `
       <div class="d-head"><span id="p-glyph" data-cat="${esc(cat)}">${glyph(cat, it.filename)}</span><div class="d-name"><b id="p-name" title="${esc(it.filename)}">${esc(it.filename)}</b><div class="d-sub" id="p-sub"></div></div></div>
       <div class="p-top"><span id="p-left"></span><span class="p-pct" id="p-pct"></span></div>

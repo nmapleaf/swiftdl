@@ -414,7 +414,8 @@ function renderInspector() {
     : it.status === "error" ? `<button class="btn" data-ins="browser" title="${esc(t("action.browserHint"))}">${t("action.downloadBrowser")}</button><button class="btn primary" data-ins="resume">${t("action.retry")}</button>`
     : isActive(it) ? `<button class="btn" data-ins="pause">${t("action.pause")}</button>`
     : `<button class="btn primary" data-ins="resume">${t("action.resume")}</button>`;
-  const foot = `<button class="btn" data-ins="folder">${t("action.showFolder")}</button>${primary}<button class="btn icon" data-ins="more" title="${esc(t("action.more"))}">${icon("more")}</button>`;
+  const windowBtn = isActive(it) || it.status === "paused" ? `<button class="btn" data-ins="window">${t("action.showWindow")}</button>` : "";
+  const foot = `<button class="btn" data-ins="folder">${t("action.showFolder")}</button>${primary}${windowBtn}<button class="btn icon" data-ins="more" title="${esc(t("action.more"))}">${icon("more")}</button>`;
   if ($("ins-foot").innerHTML !== foot) $("ins-foot").innerHTML = foot;
 }
 
@@ -716,6 +717,7 @@ function act(name: string, it: Item | null | undefined, anchor?: HTMLElement) {
   switch (name) {
     case "open": return void call("open_file", { id: it.id });
     case "folder": return void call("open_folder", { id: it.id });
+    case "window": return void call("show_download_window", { id: it.id });
     case "pause": return pause([it.id]);
     case "resume": return resume([it.id]);
     case "browser": return void call("open_in_browser", { url: it.url });
@@ -771,6 +773,7 @@ function itemMenu(it: Item, x: number, y: number, above = false) {
   showMenuAt(x, y, { kind: "item", item: it, above }, [
     { icon: "open", label: t("common.open"), keys: ["Enter"], enabled: it.status === "completed", run: () => act("open", it) },
     { icon: "folder", label: t("action.showFolder"), keys: ["O"], run: () => act("folder", it) },
+    ...(it.status !== "completed" ? [{ icon: "app", label: t("action.showWindow"), run: () => act("window", it) }] : []),
     ...(canRename(it) ? [{ icon: "pencil", label: t("action.renameEllipsis"), keys: ["F2"], run: () => askRename(it) }] : []),
     "-",
     isActive(it) ? { icon: "pause", label: t("action.pause"), keys: ["Space"], run: () => pause([it.id]) }
@@ -1345,6 +1348,9 @@ function nextPending() {
 // The whole page is zoomed by the app: CSS zoom made the layout taller than the
 // window, cutting off its bottom when maximized (#29).
 const applyScale = (pct?: number) => { invoke("set_zoom", { percent: pct && pct >= 80 && pct <= 160 ? pct : 100 }).catch(() => {}); };
+const applyBorder = () => { invoke("set_window_border", { light: document.documentElement.dataset.theme === "light" }).catch(() => {}); };
+new MutationObserver(() => applyBorder()).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+applyBorder();
 let setScale = 100, setDebridProvider = "realdebrid", setVideoDef = "ask", setSponsor = "off";
 function renderSponsor() { $("set-sponsor").querySelectorAll<HTMLElement>("[data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === setSponsor)); }
 $("set-sponsor").addEventListener("click", (e) => { const b = target(e).closest<HTMLElement>("[data-v]"); if (b) { setSponsor = b.dataset.v!; renderSponsor(); } });

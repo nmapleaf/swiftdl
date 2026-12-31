@@ -34,6 +34,7 @@ pub fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        windows::maximize_main_if_pending(app);
         let _ = w.set_focus();
     }
 }
@@ -177,6 +178,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::set_zoom,
+            commands::set_window_border,
             commands::phone_link,
             commands::connect_phone,
             commands::restart_app,
@@ -205,6 +207,7 @@ fn main() {
             commands::rename_download,
             commands::open_file,
             commands::open_folder,
+            commands::show_download_window,
             commands::set_settings,
             commands::cancel_power,
             commands::open_url,

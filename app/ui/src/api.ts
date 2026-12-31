@@ -159,9 +159,11 @@ export interface Commands {
   rename_download: [{ id: number; filename: string }, Item];
   open_file: [{ id: number }, void];
   open_folder: [{ id: number }, void];
+  show_download_window: [{ id: number }, void];
   set_settings: [{ settings: Settings }, void];
   cancel_power: [{ id?: number }, boolean];
   set_zoom: [{ percent: number }, void];
+  set_window_border: [{ light: boolean }, void];
   phone_link: [void, PhoneLink];
   connect_phone: [void, PhoneLink];
   restart_app: [void, void];
